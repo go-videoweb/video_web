@@ -15,6 +15,9 @@ service Identity {
     rpc Login(LoginReq) returns (LoginResp) {}
 
     rpc Logout(LogoutReq) returns (google.protobuf.Empty) {}
+
+    // 校验用户仍存在且处于正常状态，供网关放行会话或刷新 token 前调用。
+    rpc CheckUserActive(CheckUserActiveReq) returns (google.protobuf.Empty) {}
 }
 
 message CacheAccessTokenReq {
@@ -54,4 +57,9 @@ message LoginResp {
 
 message LogoutReq {
     string user_id = 1;
+}
+
+message CheckUserActiveReq {
+    // 已通过网关凭证校验的用户 ID。
+    int64 user_id = 1;
 }

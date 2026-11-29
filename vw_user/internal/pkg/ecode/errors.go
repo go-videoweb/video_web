@@ -114,4 +114,5 @@ const (
 	RequestCodec                                    // CODEC
 	InvalidUserID                                   // INVALID_USER_ID
 	UserNotFoundByID                                // USER_NOT_FOUND
+	UserAccountUnavailable                          // USER_ACCOUNT_UNAVAILABLE
 )

@@ -56,7 +56,7 @@ func TestUploadVideoFileHTTPReturnsDownstreamError(t *testing.T) {
 	repo := &originalUploadRepo{}
 	service := video.NewVideoInfoService(videobiz.NewVideoInfoUsecase(repo, logger), logger)
 	config := &conf.Server{Http: &conf.Server_HTTP{Timeout: durationpb.New(time.Second)}}
-	server := NewHTTPServer(config, &conf.JWT{Secret: secret}, nil, nil, nil, nil, cache, nil, nil, service, nil, nil, logger)
+	server := NewHTTPServer(config, &conf.JWT{Secret: secret}, nil, nil, newActiveIdentityService(), nil, cache, nil, nil, service, nil, nil, logger)
 
 	var body bytes.Buffer
 	form := multipart.NewWriter(&body)
@@ -117,7 +117,7 @@ func TestGetVideoUploadStatusHTTP(t *testing.T) {
 	}
 	t.Cleanup(cleanup)
 	svc := video.NewVideoInfoService(videobiz.NewVideoInfoUsecase(videodata.NewVideoInfoRepo(data, logger), logger), logger)
-	server := NewHTTPServer(&conf.Server{Http: &conf.Server_HTTP{}}, &conf.JWT{Secret: secret}, nil, nil, nil, nil, cache, nil, nil, svc, nil, nil, logger)
+	server := NewHTTPServer(&conf.Server{Http: &conf.Server_HTTP{}}, &conf.JWT{Secret: secret}, nil, nil, newActiveIdentityService(), nil, cache, nil, nil, svc, nil, nil, logger)
 	const path = "/api/v1/video/9007199254740993/upload-status?user_id=999&video_id=999"
 
 	recorder := httptest.NewRecorder()

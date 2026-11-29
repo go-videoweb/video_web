@@ -68,3 +68,9 @@ func (u *userIdentityRepo) Login(ctx context.Context, username, password string)
 		IsAdmin:  resp.IsAdmin,
 	}, err
 }
+
+// CheckUserActive 调用内部账号校验 RPC，保留业务错误及调用故障供鉴权层处理。
+func (u *userIdentityRepo) CheckUserActive(ctx context.Context, userID int64) error {
+	_, err := u.data.userIdentityClient.CheckUserActive(ctx, &idv1.CheckUserActiveReq{UserId: userID})
+	return err
+}

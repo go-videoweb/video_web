@@ -38,6 +38,8 @@ type LoginResponse struct {
 }
 
 type UserIdentityRepo interface {
+	// CheckUserActive 通过用户服务确认账号存在且处于正常状态。
+	CheckUserActive(ctx context.Context, userID int64) error
 	CacheAccessToken(ctx context.Context, userId, accessToken string, expireTime time.Duration) error
 	Register(ctx context.Context, registerInfo *RegisterInfo) (userID int64, isAdmin bool, err error)
 	Login(ctx context.Context, username, password string) (*LoginResponse, error)
@@ -100,4 +102,9 @@ func (uc *UserIdentityUsecase) Login(ctx context.Context, username, password str
 
 func (uc *UserIdentityUsecase) Logout(ctx context.Context, userId string) error {
 	return uc.identityRepo.Logout(ctx, userId)
+}
+
+// CheckUserActive 将会话对应的账号状态校验交给用户服务，不在网关读取业务数据库。
+func (uc *UserIdentityUsecase) CheckUserActive(ctx context.Context, userID int64) error {
+	return uc.identityRepo.CheckUserActive(ctx, userID)
 }

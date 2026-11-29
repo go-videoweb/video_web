@@ -122,7 +122,7 @@ func TestJwtAuthAnonymousPolicy(t *testing.T) {
 			}
 			calls := 0
 			req := &struct{}{}
-			resp, err := JwtAuth(secret, time.Hour, cache, func(_ context.Context, operation string) bool { return operation == "detail" })(func(ctx context.Context, got interface{}) (interface{}, error) {
+			resp, err := JwtAuth(secret, time.Hour, cache, func(_ context.Context, operation string) bool { return operation == "detail" }, allowActiveAccount)(func(ctx context.Context, got interface{}) (interface{}, error) {
 				calls++
 				if got != req || ctx.Value("user_id") != tc.wantID {
 					t.Fatalf("unexpected viewer or request: %v", ctx.Value("user_id"))

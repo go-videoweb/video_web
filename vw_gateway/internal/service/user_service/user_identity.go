@@ -81,3 +81,8 @@ func (uid *IdentityService) Logout(ctx context.Context, req *idv1.LogoutRequest)
 		Msg:        "logout successfully",
 	}, nil
 }
+
+// CheckUserActive 为鉴权中间件提供内部账号状态校验，不注册为 HTTP 业务接口。
+func (uid *IdentityService) CheckUserActive(ctx context.Context, userID int64) error {
+	return uid.identity.CheckUserActive(ctx, userID)
+}

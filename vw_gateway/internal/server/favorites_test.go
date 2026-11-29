@@ -53,7 +53,7 @@ func TestFavoritesHTTPRouting(t *testing.T) {
 	logger := log.NewStdLogger(io.Discard)
 	repo := &favoritesHTTPRepo{}
 	svc := user.NewFavoritesService(userbiz.NewFavoritesUsecase(repo, logger), logger)
-	srv := NewHTTPServer(&conf.Server{Http: &conf.Server_HTTP{}}, &conf.JWT{Secret: secret, AccessTokenExpiration: 1}, nil, nil, nil, nil, cache, nil, svc, nil, nil, nil, logger)
+	srv := NewHTTPServer(&conf.Server{Http: &conf.Server_HTTP{}}, &conf.JWT{Secret: secret, AccessTokenExpiration: 1}, nil, nil, newActiveIdentityService(), nil, cache, nil, svc, nil, nil, nil, logger)
 
 	for _, op := range []string{favorv1.OperationFavoriteCreateFavorites, favorv1.OperationFavoriteGetFavoritesList} {
 		if !NewWhitelistMatcher()(context.Background(), op) || NewAnonymousAllowedMatcher()(context.Background(), op) {

@@ -189,7 +189,7 @@ func TestVideoDetailViewerIdentityThroughHTTP(t *testing.T) {
 			repo := &optionalDetailRepo{}
 			logger := log.NewStdLogger(io.Discard)
 			service := video.NewVideoInfoService(videobiz.NewVideoInfoUsecase(repo, logger), logger)
-			srv := NewHTTPServer(&conf.Server{Http: &conf.Server_HTTP{}}, &conf.JWT{Secret: secret, AccessTokenExpiration: 1}, nil, nil, nil, nil, cache, nil, nil, service, nil, nil, logger)
+			srv := NewHTTPServer(&conf.Server{Http: &conf.Server_HTTP{}}, &conf.JWT{Secret: secret, AccessTokenExpiration: 1}, nil, nil, newActiveIdentityService(), nil, cache, nil, nil, service, nil, nil, logger)
 			req := httptest.NewRequest(http.MethodGet, "/api/v1/video/42/info?user_id=999", nil)
 			req.Header.Set("Authorization", "Bearer "+tc.access)
 			req.Header.Set("Refresh-Token", "Bearer "+refresh)

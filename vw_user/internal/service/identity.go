@@ -56,3 +56,11 @@ func (s *UserIdentityService) Login(ctx context.Context, req *idv1.LoginReq) (*i
 func (s *UserIdentityService) CacheAccessToken(ctx context.Context, req *idv1.CacheAccessTokenReq) (*emptypb.Empty, error) {
 	return nil, s.identity.CacheAccessToken(ctx, req.UserId, req.AccessToken, req.Expiration.AsDuration())
 }
+
+// CheckUserActive 供可信网关校验账号状态，不返回个人资料或修改会话。
+func (s *UserIdentityService) CheckUserActive(ctx context.Context, req *idv1.CheckUserActiveReq) (*emptypb.Empty, error) {
+	if err := s.identity.CheckUserActive(ctx, req.UserId); err != nil {
+		return nil, err
+	}
+	return &emptypb.Empty{}, nil
+}

@@ -57,7 +57,7 @@ func TestFavoriteVideosHTTP(t *testing.T) {
 	logger := log.NewStdLogger(io.Discard)
 	repo := &favoriteVideosHTTPRepo{}
 	svc := video.NewVideoInfoService(videobiz.NewVideoInfoUsecase(repo, logger), logger)
-	srv := NewHTTPServer(&conf.Server{Http: &conf.Server_HTTP{}}, &conf.JWT{Secret: secret, AccessTokenExpiration: 1}, nil, nil, nil, nil, cache, nil, nil, svc, nil, nil, logger)
+	srv := NewHTTPServer(&conf.Server{Http: &conf.Server_HTTP{}}, &conf.JWT{Secret: secret, AccessTokenExpiration: 1}, nil, nil, newActiveIdentityService(), nil, cache, nil, nil, svc, nil, nil, logger)
 	if !NewWhitelistMatcher()(context.Background(), videov1.OperationVideoInfoGetFavoriteVideos) || NewAnonymousAllowedMatcher()(context.Background(), videov1.OperationVideoInfoGetFavoriteVideos) {
 		t.Fatal("分页接口错误允许匿名")
 	}

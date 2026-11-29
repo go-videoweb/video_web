@@ -45,6 +45,7 @@ func newUser(db *gorm.DB, opts ...gen.DOOption) user {
 	_user.Version = field.NewField(tableName, "version")
 	_user.Gender = field.NewInt(tableName, "gender")
 	_user.Birthday = field.NewTime(tableName, "birthday")
+	_user.Status = field.NewInt64(tableName, "status")
 
 	_user.fillFieldMap()
 
@@ -73,6 +74,7 @@ type user struct {
 	Version       field.Field
 	Gender        field.Int
 	Birthday      field.Time
+	Status        field.Int64 // 用户状态,  0 表示正在使用, 1 表示注销中
 
 	fieldMap map[string]field.Expr
 }
@@ -107,6 +109,7 @@ func (u *user) updateTableName(table string) *user {
 	u.Version = field.NewField(table, "version")
 	u.Gender = field.NewInt(table, "gender")
 	u.Birthday = field.NewTime(table, "birthday")
+	u.Status = field.NewInt64(table, "status")
 
 	u.fillFieldMap()
 
@@ -123,7 +126,7 @@ func (u *user) GetFieldByName(fieldName string) (field.OrderExpr, bool) {
 }
 
 func (u *user) fillFieldMap() {
-	u.fieldMap = make(map[string]field.Expr, 18)
+	u.fieldMap = make(map[string]field.Expr, 19)
 	u.fieldMap["created_at"] = u.CreatedAt
 	u.fieldMap["updated_at"] = u.UpdatedAt
 	u.fieldMap["deleted_at"] = u.DeletedAt
@@ -142,6 +145,7 @@ func (u *user) fillFieldMap() {
 	u.fieldMap["version"] = u.Version
 	u.fieldMap["gender"] = u.Gender
 	u.fieldMap["birthday"] = u.Birthday
+	u.fieldMap["status"] = u.Status
 }
 
 func (u user) clone(db *gorm.DB) user {
