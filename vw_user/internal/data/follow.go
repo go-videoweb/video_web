@@ -3,14 +3,16 @@ package data
 import (
 	"context"
 	"errors"
-	"github.com/go-kratos/kratos/v2/log"
-	drivermysql "github.com/go-sql-driver/mysql"
-	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 	"vw_user/internal/biz"
 	"vw_user/internal/data/dal/model"
 	"vw_user/internal/domain"
 	"vw_user/internal/pkg/ecode/errdef"
+
+	"github.com/go-kratos/kratos/v2/log"
+	drivermysql "github.com/go-sql-driver/mysql"
+	"gorm.io/gen/field"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type followRepo struct {
@@ -49,20 +51,21 @@ func followAffected(result *gorm.DB, want int64) error {
 }
 
 // LockFollowOwner 在现有用户行上串行化该用户的关注域写入，避免默认切换、删除和新增关注交错。
-// 必须在本地事务内调用；不加目标用户锁，粉丝数量不维护用户表副本。
+// 必须在本地事务内调用；账号进入注销中后拒绝普通写入，避免清理后又创建出向关系或列表。
 func (r *followRepo) LockFollowOwner(ctx context.Context, userID int64) error {
 	var row model.User
-	err := followDB(ctx).Select("user_id").Clauses(clause.Locking{Strength: "UPDATE"}).Where("user_id = ?", userID).First(&row).Error
+	err := followDB(ctx).Select("user_id").Clauses(clause.Locking{Strength: "UPDATE"}).Where("user_id = ? AND status = ?", userID, biz.UserStatusActive).First(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return errdef.ErrUserNotFoundByID
 	}
 	return err
 }
 
-// CheckFollowTarget 检查目标用户有效，不为不存在或已软删除用户创建新关注。
+// CheckFollowTarget 检查目标账号正常，关注事务用共享锁协调目标账号进入注销中的更新。
+// 这样注销状态更新会等待已经校验通过的关注事务完成，清理开始后不会补入新的入向关系。
 func (r *followRepo) CheckFollowTarget(ctx context.Context, targetID int64) error {
 	var row model.User
-	err := followDB(ctx).Select("user_id").Where("user_id = ?", targetID).First(&row).Error
+	err := followDB(ctx).Select("user_id").Clauses(clause.Locking{Strength: "SHARE"}).Where("user_id = ? AND status = ?", targetID, biz.UserStatusActive).First(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return errdef.WithMessage(errdef.ErrUserNotFoundByID, "目标用户不存在")
 	}
@@ -108,9 +111,10 @@ func (r *followRepo) SetDefaultFollowList(ctx context.Context, userID, listID in
 	return followAffected(followDB(ctx).Model(&model.FollowList{}).Where("user_id = ? AND list_id = ?", userID, listID).Update("is_default", true), 1)
 }
 
-// DeleteFollowLists 精确硬删除本人普通列表，默认列表条件在 SQL 再次限制。
+// DeleteFollowLists 按用户和明确的列表 ID 硬删除，普通删除用例在 biz 校验默认列表保护。
+// 注销用例已锁定注销中的用户，可复用本方法删除包含默认列表的全部本人列表。
 func (r *followRepo) DeleteFollowLists(ctx context.Context, userID int64, ids []int64) error {
-	return followAffected(followDB(ctx).Where("user_id = ? AND list_id IN ? AND is_default = ?", userID, ids, false).Delete(&model.FollowList{}), int64(len(ids)))
+	return followAffected(followDB(ctx).Where("user_id = ? AND list_id IN ?", userID, ids).Delete(&model.FollowList{}), int64(len(ids)))
 }
 
 // GetFollowRelation 查询有效的用户对目标关注，无有效记录时返回 nil。
@@ -137,16 +141,43 @@ func (r *followRepo) CreateFollowPair(ctx context.Context, row *model.UserFollow
 	return followDB(ctx).Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "user_id"}, {Name: "follower_id"}}, DoUpdates: clause.AssignmentColumns([]string{"deleted_at", "created_at", "updated_at"})}).Create(fan).Error
 }
 
-// DeleteFollowPairs 精确硬删除已核对的有效关注和反向粉丝关系，允许旧数据缺失反向记录。
-// 关注删除数量必须与输入一致，防止重复取消造成计数下溢；粉丝表不维护额外数量副本。
-func (r *followRepo) DeleteFollowPairs(ctx context.Context, userID int64, targets []int64) error {
-	if len(targets) == 0 {
+// DeleteFollowPairs 按已核对的用户与目标组合硬删除关注及对应粉丝记录，包含传入的软删除关系。
+// 输入：rows 来自业务层在事务内读取的关系；空集合不执行 SQL，不表示删除全部关系。
+// 关注删除数量必须与输入一致；允许粉丝镜像缺失，事务由调用方管理。
+func (r *followRepo) DeleteFollowPairs(ctx context.Context, rows []*model.UserFollow) error {
+	if len(rows) == 0 {
 		return nil
 	}
-	if err := followAffected(followDB(ctx).Unscoped().Where("user_id = ? AND follow_user_id IN ? AND deleted_at IS NULL", userID, targets).Delete(&model.UserFollow{}), int64(len(targets))); err != nil {
+	followKeys := make([][]int64, len(rows))
+	fanKeys := make([][]int64, len(rows))
+	for i, row := range rows {
+		if row == nil {
+			return errdef.ErrFollowWriteConflict
+		}
+		if row.UserID <= 0 || row.FollowUserID <= 0 {
+			return errdef.ErrFollowWriteConflict
+		}
+		followKeys[i] = []int64{row.UserID, row.FollowUserID}
+		fanKeys[i] = []int64{row.FollowUserID, row.UserID}
+	}
+	q := getQuery(ctx)
+	follows := q.UserFollow
+	// 硬删除关注记录
+	result, err := follows.WithContext(ctx).Unscoped().Where(
+		follows.Columns(follows.UserID, follows.FollowUserID).In(field.Values(followKeys)),
+	).Delete()
+	if err != nil {
 		return err
 	}
-	return followDB(ctx).Unscoped().Where("follower_id = ? AND user_id IN ?", userID, targets).Delete(&model.UserFan{}).Error
+	if result.RowsAffected != int64(len(rows)) {
+		return errdef.ErrFollowWriteConflict
+	}
+	fans := q.UserFan
+	// 硬删除被关注用户的粉丝记录
+	_, err = fans.WithContext(ctx).Unscoped().Where(
+		fans.Columns(fans.UserID, fans.FollowerID).In(field.Values(fanKeys)),
+	).Delete()
+	return err
 }
 
 // GetFollowsInLists 在用户写事务中读取指定列表下全部有效关系，用于实际解除数量和目标集合。
@@ -162,7 +193,7 @@ func (r *followRepo) MoveFollowee(ctx context.Context, userID, targetID, listID 
 }
 
 // ChangeFollowCount 在用户行已锁定的事务中原子调整关注数，拒绝下溢或零行更新。
-func (r *followRepo) ChangeFollowCount(ctx context.Context, userID, delta int64) error {
+func (r *followRepo) UpdateFollowCount(ctx context.Context, userID, delta int64) error {
 	if delta == 0 {
 		return nil
 	}

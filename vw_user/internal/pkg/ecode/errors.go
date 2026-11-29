@@ -116,3 +116,10 @@ const (
 	UserNotFoundByID                                // USER_NOT_FOUND
 	UserAccountUnavailable                          // USER_ACCOUNT_UNAVAILABLE
 )
+
+// 注销前置处理的错误码接续已有用户业务码，保持既有定义不变。
+const (
+	AccountDeletionConflict                  = 4150 + iota // ACCOUNT_DELETION_CONFLICT
+	AccountDeletionSessionInvalidationFailed               // ACCOUNT_DELETION_SESSION_INVALIDATION_FAILED
+	AccountDeletionNotReady                                // ACCOUNT_DELETION_NOT_READY
+)

@@ -18,6 +18,10 @@ import (
 type UserIdentityRepo interface {
 	// GetUserStatus 读取有效用户的账号状态，不存在时返回用户不存在错误。
 	GetUserStatus(ctx context.Context, userID int64) (int64, error)
+	// GetUserForDeletion 只读取注销确认需要的身份、密码、状态和版本。
+	GetUserForDeletion(ctx context.Context, userID int64) (*model.User, error)
+	// MarkUserDeleting 按读取到的版本将正常账号改为注销中，并检查影响行数。
+	MarkUserDeleting(ctx context.Context, userID, version int64) error
 	CacheAccessToken(ctx context.Context, userId, accessToken string, expiration time.Duration) error
 	AddExpForLogin(ctx context.Context, userID int64) error
 	CheckPassword(ctx context.Context, password, hashedPassword string) error
