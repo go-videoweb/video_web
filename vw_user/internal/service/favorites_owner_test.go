@@ -67,7 +67,7 @@ func TestFavoriteOwnerMutations(t *testing.T) {
 				repo.metadataErr = gorm.ErrRecordNotFound
 			}
 			logger := log.NewStdLogger(io.Discard)
-			svc := NewFavoritesService(biz.NewFavoritesUsecase(repo, favoriteOwnerTx{}, logger), logger)
+			svc := NewFavoritesService(biz.NewFavoritesUsecase(repo, nil, nil, favoriteOwnerTx{}, logger), logger)
 			name, description, privacy := "", "", int32(-1)
 			modified, err := svc.ModifyFavorites(context.Background(), &favorv1.ModifyFavoritesReq{UserId: tc.actor, FavoritesId: 9, FavoritesName: &name, Description: &description, IsPrivate: &privacy})
 			if tc.wantCode != 0 {
@@ -93,7 +93,7 @@ func TestFavoriteOwnerMutations(t *testing.T) {
 func TestFavoriteOwnerFailure(t *testing.T) {
 	logger := log.NewStdLogger(io.Discard)
 	repo := &favoriteOwnerRepo{owner: 7}
-	svc := NewFavoritesService(biz.NewFavoritesUsecase(repo, favoriteOwnerTx{}, logger), logger)
+	svc := NewFavoritesService(biz.NewFavoritesUsecase(repo, nil, nil, favoriteOwnerTx{}, logger), logger)
 	if resp, err := svc.DeleteFavorites(context.Background(), &favorv1.DeleteFavoritesReq{UserId: 7, FavoritesId: 9}); err == nil || resp != nil || repo.deletes != 0 {
 		t.Fatal("非空收藏夹被删除")
 	}

@@ -37,6 +37,10 @@ type InteractRepo interface {
 	UpdateFavoriteCount(ctx context.Context, videoID, delta int64) error
 	// SetFavoriteStatus 局部 upsert 收藏状态，不覆盖其他个人数据。
 	SetFavoriteStatus(ctx context.Context, userID, videoID int64, favorite bool) error
+	// CheckUserDeleting 通过用户 RPC 确认账号允许清理，不直接读取用户域表。
+	CheckUserDeleting(ctx context.Context, userID int64) error
+	// DeleteUserFavoriteRelations 硬删除本人的全部收藏关系，包含软删除记录，不改变视频统计。
+	DeleteUserFavoriteRelations(ctx context.Context, userID int64) error
 
 	UpdateVideoShells(ctx context.Context, tx *sql.Tx, videoID int64, countShells int32) error
 	// EnsureShareStatus 确保个人状态行存在，保留已有互动字段。

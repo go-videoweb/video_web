@@ -15,6 +15,9 @@ service VideoInteract {
     // 收藏业务由视频服务使用 MySQL 本地事务完成，无补偿 RPC。
     rpc SetVideoFavorite(SetVideoFavoriteReq) returns (SetVideoFavoriteResp) {}
 
+    // 仅供可信用户服务注销账号时调用，只清理收藏关系，个人视频状态留待后续统一删除。
+    rpc CleanupUserFavorites(CleanupUserFavoritesReq) returns (google.protobuf.Empty) {}
+
     rpc VideoThrowShells(VideoThrowShellsReq) returns (google.protobuf.Empty) {}
     rpc VideoThrowShellsRevert(VideoThrowShellsReq) returns (google.protobuf.Empty) {}
 
@@ -59,6 +62,11 @@ message SetVideoFavoriteResp {
     // 收藏成功返回当前记录 ID；取消成功返回 0。
     int64 favorite_record_id = 3;
     string message = 4;
+}
+
+message CleanupUserFavoritesReq {
+    // 待注销的用户 ID；视频服务会向用户服务确认注销状态。
+    int64 user_id = 1;
 }
 
 message VideoThrowShellsReq {

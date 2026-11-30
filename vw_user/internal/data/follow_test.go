@@ -68,7 +68,7 @@ func TestFollowWriteSQLOffline(t *testing.T) {
 			case "移动":
 				err = r.MoveFollowee(ctx, 7, 9, 14)
 			case "关注数", "零行":
-				err = r.ChangeFollowCount(ctx, 7, -1)
+				err = r.UpdateFollowCount(ctx, 7, -1)
 			}
 			if mode == "零行" {
 				if err == nil {

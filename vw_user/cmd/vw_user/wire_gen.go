@@ -47,12 +47,18 @@ func wireApp(confServer *conf.Server, confData *conf.Data, registry *conf.Regist
 	followUsecase := biz.NewFollowUseCase(followRepo, userInfoRepo, transaction, logger)
 	followService := service.NewFollowService(followUsecase, logger)
 	favoritesRepo := data.NewFavoritesRepo(dataData, logger)
-	favoritesUsecase := biz.NewFavoritesUsecase(favoritesRepo, transaction, logger)
+	videoFavoriteDeletionRepo, cleanup2, err := data.NewVideoFavoriteDeletionRepo(registry)
+	if err != nil {
+		cleanup()
+		return nil, nil, err
+	}
+	favoritesUsecase := biz.NewFavoritesUsecase(favoritesRepo, userIdentityRepo, videoFavoriteDeletionRepo, transaction, logger)
 	favoritesService := service.NewFavoritesService(favoritesUsecase, logger)
 	grpcServer := server.NewGRPCServer(confServer, userIdentityService, userInfoService, captchaService, fileService, followService, favoritesService, logger)
 	registrar := server.NewRegistrar(registry)
 	app := newApp(logger, grpcServer, registrar)
 	return app, func() {
+		cleanup2()
 		cleanup()
 	}, nil
 }

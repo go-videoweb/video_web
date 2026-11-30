@@ -51,6 +51,14 @@ func (s *InteractService) SetVideoFavorite(ctx context.Context, req *interactv1.
 	return &interactv1.SetVideoFavoriteResp{IsFavorited: result.IsFavorited, FavoriteId: result.FavoriteID, FavoriteRecordId: result.RecordID, Message: message}, nil
 }
 
+// CleanupUserFavorites 仅为账号注销清理视频侧收藏数据，提交成功才返回空成功响应。
+func (s *InteractService) CleanupUserFavorites(ctx context.Context, req *interactv1.CleanupUserFavoritesReq) (*emptypb.Empty, error) {
+	if err := s.interactUsecase.CleanupUserFavorites(ctx, req.GetUserId()); err != nil {
+		return nil, err
+	}
+	return &emptypb.Empty{}, nil
+}
+
 func (s *InteractService) VideoThrowShells(ctx context.Context, req *interactv1.VideoThrowShellsReq) (*emptypb.Empty, error) {
 	err := s.interactUsecase.UpdateVideoShells(ctx, req.VideoId, req.Shells)
 	if err != nil {

@@ -64,3 +64,11 @@ func (s *UserIdentityService) CheckUserActive(ctx context.Context, req *idv1.Che
 	}
 	return &emptypb.Empty{}, nil
 }
+
+// CheckUserDeleting 校验账号已进入注销中，不向调用服务暴露密码或个人资料。
+func (s *UserIdentityService) CheckUserDeleting(ctx context.Context, req *idv1.CheckUserDeletingReq) (*emptypb.Empty, error) {
+	if err := s.identity.CheckUserDeleting(ctx, req.GetUserId()); err != nil {
+		return nil, err
+	}
+	return &emptypb.Empty{}, nil
+}

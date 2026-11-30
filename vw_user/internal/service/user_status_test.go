@@ -58,6 +58,28 @@ func TestCheckUserActiveGRPC(t *testing.T) {
 	}
 	defer conn.Close()
 	client := idv1.NewIdentityClient(conn)
+	// 清理校验使用独立 RPC，正常账号不能因为已有登录态而获得清理权限。
+	for _, tc := range []struct {
+		id   int64       // 待清理用户 ID。
+		want *kerr.Error // 预期业务错误，nil 表示已经进入注销中。
+	}{
+		{id: 8},
+		{id: 7, want: errdef.ErrAccountDeletionNotReady},
+		{id: 9, want: errdef.ErrUserNotFoundByID},
+		{id: 0, want: errdef.ErrInvalidUserID},
+	} {
+		resp, err := client.CheckUserDeleting(ctx, &idv1.CheckUserDeletingReq{UserId: tc.id})
+		if tc.want == nil {
+			if err != nil || resp == nil || repo.userID != tc.id {
+				t.Fatalf("注销状态 RPC 失败: %v", err)
+			}
+			continue
+		}
+		actual := kerr.FromError(err)
+		if err == nil || actual.Reason != tc.want.Reason || actual.Metadata[helper.RPCBusinessCodeKey] != strconv.Itoa(int(tc.want.Code)) {
+			t.Fatalf("注销状态错误未跨 RPC 保留: %v", err)
+		}
+	}
 	for _, tc := range []struct {
 		id   int64       // RPC 输入用户 ID。
 		want *kerr.Error // 预期业务错误，nil 表示账号正常。

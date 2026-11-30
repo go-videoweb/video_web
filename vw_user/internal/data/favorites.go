@@ -61,6 +61,15 @@ func (f *favoritesRepo) DeleteFavorites(ctx context.Context, userId, favoritesId
 	return nil
 }
 
+// DeleteUserFavorites 在上下文事务中用一条 SQL 硬删除指定用户的全部收藏夹元信息。
+// 注销状态及视频侧关系清理由 biz 校验和组织；不预读列表，不删除其他用户的收藏夹。
+// 零行删除也视为成功，以支持重复清理；数据库故障原样返回，事务由 biz 管理。
+func (f *favoritesRepo) DeleteUserFavorites(ctx context.Context, userID int64) error {
+	favorites := getQuery(ctx).Favorite
+	_, err := favorites.WithContext(ctx).Where(favorites.UserID.Eq(userID)).Delete()
+	return err
+}
+
 func (f *favoritesRepo) CheckIfFavoritesEmpty(ctx context.Context, favoritesId int64) (bool, error) {
 	favoritesVideo := getQuery(ctx).FavoriteVideo
 	favoritesVideoDo := favoritesVideo.WithContext(ctx)

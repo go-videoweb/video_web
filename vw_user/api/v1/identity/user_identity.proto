@@ -18,6 +18,9 @@ service Identity {
 
     // 校验用户仍存在且处于正常状态，供网关放行会话或刷新 token 前调用。
     rpc CheckUserActive(CheckUserActiveReq) returns (google.protobuf.Empty) {}
+
+    // 供可信服务在清理关联数据前确认账号已经进入注销中。
+    rpc CheckUserDeleting(CheckUserDeletingReq) returns (google.protobuf.Empty) {}
 }
 
 message CacheAccessTokenReq {
@@ -61,5 +64,10 @@ message LogoutReq {
 
 message CheckUserActiveReq {
     // 已通过网关凭证校验的用户 ID。
+    int64 user_id = 1;
+}
+
+message CheckUserDeletingReq {
+    // 待清理关联数据的用户 ID，必须为正数。
     int64 user_id = 1;
 }

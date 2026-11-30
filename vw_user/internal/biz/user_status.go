@@ -28,3 +28,19 @@ func (uc *UserIdentityUsecase) CheckUserActive(ctx context.Context, userID int64
 	}
 	return nil
 }
+
+// CheckUserDeleting 确认账号已进入注销中，供可信服务执行不可恢复的数据清理前调用。
+// 不存在或状态不符时拒绝清理，查询故障原样返回；本方法不变更账号状态。
+func (uc *UserIdentityUsecase) CheckUserDeleting(ctx context.Context, userID int64) error {
+	if userID <= 0 {
+		return errdef.ErrInvalidUserID
+	}
+	status, err := uc.identityRepo.GetUserStatus(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if status != UserStatusDeleting {
+		return errdef.ErrAccountDeletionNotReady
+	}
+	return nil
+}
