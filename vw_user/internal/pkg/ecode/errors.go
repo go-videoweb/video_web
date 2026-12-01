@@ -122,4 +122,7 @@ const (
 	AccountDeletionConflict                  = 4150 + iota // ACCOUNT_DELETION_CONFLICT
 	AccountDeletionSessionInvalidationFailed               // ACCOUNT_DELETION_SESSION_INVALIDATION_FAILED
 	AccountDeletionNotReady                                // ACCOUNT_DELETION_NOT_READY
+	AccountFilesBusy                                       // ACCOUNT_FILES_BUSY
+	AccountFilesPathInvalid                                // ACCOUNT_FILES_PATH_INVALID
+	AccountFilesDeleteFailed                               // ACCOUNT_FILES_DELETE_FAILED
 )

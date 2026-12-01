@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"vw_user/internal/biz"
 	"vw_user/internal/pkg/ecode/errdef"
 
 	kerrors "github.com/go-kratos/kratos/v2/errors"
@@ -92,13 +93,13 @@ func TestAvatarRepoSQL(t *testing.T) {
 				t.Fatalf("读取结果错误: %s %v", path, err)
 			}
 			err = repo.UpdateAvatarPath(ctx, 7, "old.png", "new.png")
-			if !strings.Contains(updateSQL, "WHERE `user`.`user_id` = ? AND `user`.`avatar_path` = ? AND `user`.`deleted_at` IS NULL") {
+			if !strings.Contains(updateSQL, "WHERE `user`.`user_id` = ? AND `user`.`avatar_path` = ? AND `user`.`status` = ? AND `user`.`deleted_at` IS NULL") {
 				t.Fatalf("更新缺少旧路径或用户条件: %s", updateSQL)
 			}
 			if !strings.Contains(updateSQL, "`version`=`user`.`version`+?") {
 				t.Fatalf("版本未递增: %s", updateSQL)
 			}
-			if len(updateArgs) < 4 || updateArgs[len(updateArgs)-2] != int64(7) || updateArgs[len(updateArgs)-1] != "old.png" {
+			if len(updateArgs) < 5 || !reflect.DeepEqual(updateArgs[len(updateArgs)-3:], []any{int64(7), "old.png", biz.UserStatusActive}) {
 				t.Fatalf("更新参数错误: %#v", updateArgs)
 			}
 			switch scenario {

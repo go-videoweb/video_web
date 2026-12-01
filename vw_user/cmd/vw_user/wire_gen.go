@@ -40,7 +40,7 @@ func wireApp(confServer *conf.Server, confData *conf.Data, registry *conf.Regist
 	captchaUsecase := biz.NewCaptchaUsecase(logger, captchaRepo)
 	captchaService := service.NewCaptchaService(logger, captchaUsecase)
 	fileRepo := data.NewFileRepo(dataData, logger)
-	fileUsecase := biz.NewFileUsecase(logger, fileRepo)
+	fileUsecase := biz.NewFileUsecase(logger, fileRepo, userIdentityRepo)
 	fileService := service.NewFileService(logger, fileUsecase)
 	followRepo := data.NewFollowRepo(dataData, logger)
 	transaction := data.NewTransaction(dataData)

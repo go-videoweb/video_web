@@ -5,6 +5,7 @@ import (
 	"errors"
 	"gorm.io/gen/field"
 	"gorm.io/gorm"
+	"strconv"
 	"vw_user/internal/biz"
 	"vw_user/internal/data/dal/model"
 	"vw_user/internal/pkg/ecode/errdef"
@@ -38,4 +39,40 @@ func (u *userIdentityRepo) MarkUserDeleting(ctx context.Context, userID, version
 		return errdef.ErrAccountDeletionConflict
 	}
 	return nil
+}
+
+// DeleteUserLevel 按用户 ID 单次硬删除等级记录，沿用调用方事务，不存在时成功。
+func (u *userIdentityRepo) DeleteUserLevel(ctx context.Context, userID int64) error {
+	level := getQuery(ctx).UserLevel
+	_, err := level.WithContext(ctx).Unscoped().Where(level.UserID.Eq(userID)).Delete()
+	return err
+}
+
+// DeleteUserSearchHistory 一条 SQL 硬删除本用户的全部搜索历史，包括软删除记录。
+func (u *userIdentityRepo) DeleteUserSearchHistory(ctx context.Context, userID int64) error {
+	history := getQuery(ctx).UserSearchHistory
+	_, err := history.WithContext(ctx).Unscoped().Where(history.UserID.Eq(userID)).Delete()
+	return err
+}
+
+// DeleteLoginRewardCache 清理登录经验发放标记，键与 AddExpForLogin 保持一致。
+// 单独执行 DEL，避免与会话键合并后触发 Redis Cluster 跨槽错误；不存在时成功。
+func (u *userIdentityRepo) DeleteLoginRewardCache(ctx context.Context, userID int64) error {
+	return u.data.redis.Del(ctx, strconv.FormatInt(userID, 10)+login).Err()
+}
+
+// DeleteDeletingUser 按用户 ID 和注销状态单次硬删除用户，不清理关联数据或开启事务。
+// 返回 false 表示零行，交由业务层区分已删除与状态冲突；异常行数不得报告成功。
+func (u *userIdentityRepo) DeleteDeletingUser(ctx context.Context, userID int64) (bool, error) {
+	user := getQuery(ctx).User
+	result, err := user.WithContext(ctx).Unscoped().Where(
+		user.UserID.Eq(userID), user.Status.Eq(biz.UserStatusDeleting),
+	).Delete()
+	if err != nil {
+		return false, err
+	}
+	if result.RowsAffected > 1 {
+		return false, errdef.ErrAccountDeletionConflict
+	}
+	return result.RowsAffected == 1, nil
 }

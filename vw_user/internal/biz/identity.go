@@ -22,6 +22,14 @@ type UserIdentityRepo interface {
 	GetUserForDeletion(ctx context.Context, userID int64) (*model.User, error)
 	// MarkUserDeleting 按读取到的版本将正常账号改为注销中，并检查影响行数。
 	MarkUserDeleting(ctx context.Context, userID, version int64) error
+	// DeleteUserLevel 硬删除该用户的等级记录，零行也视为已清理。
+	DeleteUserLevel(ctx context.Context, userID int64) error
+	// DeleteUserSearchHistory 硬删除该用户全部搜索历史，包括历史软删除记录。
+	DeleteUserSearchHistory(ctx context.Context, userID int64) error
+	// DeleteLoginRewardCache 清理该用户登录经验的 Redis 标记。
+	DeleteLoginRewardCache(ctx context.Context, userID int64) error
+	// DeleteDeletingUser 只硬删除注销中用户；返回是否实际删除了用户行。
+	DeleteDeletingUser(ctx context.Context, userID int64) (bool, error)
 	CacheAccessToken(ctx context.Context, userId, accessToken string, expiration time.Duration) error
 	AddExpForLogin(ctx context.Context, userID int64) error
 	CheckPassword(ctx context.Context, password, hashedPassword string) error
