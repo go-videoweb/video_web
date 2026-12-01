@@ -18,6 +18,9 @@ service VideoInteract {
     // 仅供可信用户服务注销账号时调用，只清理收藏关系，个人视频状态留待后续统一删除。
     rpc CleanupUserFavorites(CleanupUserFavoritesReq) returns (google.protobuf.Empty) {}
 
+    // 仅供可信用户服务注销账号时调用，统一删除个人互动记录，保留内容及历史统计。
+    rpc CleanupUserInteractions(CleanupUserInteractionsReq) returns (google.protobuf.Empty) {}
+
     rpc VideoThrowShells(VideoThrowShellsReq) returns (google.protobuf.Empty) {}
     rpc VideoThrowShellsRevert(VideoThrowShellsReq) returns (google.protobuf.Empty) {}
 
@@ -65,6 +68,11 @@ message SetVideoFavoriteResp {
 }
 
 message CleanupUserFavoritesReq {
+    // 待注销的用户 ID；视频服务会向用户服务确认注销状态。
+    int64 user_id = 1;
+}
+
+message CleanupUserInteractionsReq {
     // 待注销的用户 ID；视频服务会向用户服务确认注销状态。
     int64 user_id = 1;
 }

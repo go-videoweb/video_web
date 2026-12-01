@@ -59,6 +59,14 @@ func (s *InteractService) CleanupUserFavorites(ctx context.Context, req *interac
 	return &emptypb.Empty{}, nil
 }
 
+// CleanupUserInteractions 为账号注销删除个人互动记录，本地事务提交成功后才返回成功。
+func (s *InteractService) CleanupUserInteractions(ctx context.Context, req *interactv1.CleanupUserInteractionsReq) (*emptypb.Empty, error) {
+	if err := s.interactUsecase.CleanupUserInteractions(ctx, req.GetUserId()); err != nil {
+		return nil, err
+	}
+	return &emptypb.Empty{}, nil
+}
+
 func (s *InteractService) VideoThrowShells(ctx context.Context, req *interactv1.VideoThrowShellsReq) (*emptypb.Empty, error) {
 	err := s.interactUsecase.UpdateVideoShells(ctx, req.VideoId, req.Shells)
 	if err != nil {

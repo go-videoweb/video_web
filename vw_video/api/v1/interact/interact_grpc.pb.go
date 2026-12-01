@@ -24,6 +24,7 @@ const (
 	VideoInteract_VideoUpvoteRevert_FullMethodName          = "/video.v1.interact.VideoInteract/VideoUpvoteRevert"
 	VideoInteract_SetVideoFavorite_FullMethodName           = "/video.v1.interact.VideoInteract/SetVideoFavorite"
 	VideoInteract_CleanupUserFavorites_FullMethodName       = "/video.v1.interact.VideoInteract/CleanupUserFavorites"
+	VideoInteract_CleanupUserInteractions_FullMethodName    = "/video.v1.interact.VideoInteract/CleanupUserInteractions"
 	VideoInteract_VideoThrowShells_FullMethodName           = "/video.v1.interact.VideoInteract/VideoThrowShells"
 	VideoInteract_VideoThrowShellsRevert_FullMethodName     = "/video.v1.interact.VideoInteract/VideoThrowShellsRevert"
 	VideoInteract_RecordVideoShare_FullMethodName           = "/video.v1.interact.VideoInteract/RecordVideoShare"
@@ -53,6 +54,8 @@ type VideoInteractClient interface {
 	SetVideoFavorite(ctx context.Context, in *SetVideoFavoriteReq, opts ...grpc.CallOption) (*SetVideoFavoriteResp, error)
 	// 仅供可信用户服务注销账号时调用，只清理收藏关系，个人视频状态留待后续统一删除。
 	CleanupUserFavorites(ctx context.Context, in *CleanupUserFavoritesReq, opts ...grpc.CallOption) (*emptypb.Empty, error)
+	// 仅供可信用户服务注销账号时调用，统一删除个人互动记录，保留内容及历史统计。
+	CleanupUserInteractions(ctx context.Context, in *CleanupUserInteractionsReq, opts ...grpc.CallOption) (*emptypb.Empty, error)
 	VideoThrowShells(ctx context.Context, in *VideoThrowShellsReq, opts ...grpc.CallOption) (*emptypb.Empty, error)
 	VideoThrowShellsRevert(ctx context.Context, in *VideoThrowShellsReq, opts ...grpc.CallOption) (*emptypb.Empty, error)
 	// 记录登录用户的分享，同一用户和视频仅首次计数。
@@ -112,6 +115,16 @@ func (c *videoInteractClient) CleanupUserFavorites(ctx context.Context, in *Clea
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(emptypb.Empty)
 	err := c.cc.Invoke(ctx, VideoInteract_CleanupUserFavorites_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *videoInteractClient) CleanupUserInteractions(ctx context.Context, in *CleanupUserInteractionsReq, opts ...grpc.CallOption) (*emptypb.Empty, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(emptypb.Empty)
+	err := c.cc.Invoke(ctx, VideoInteract_CleanupUserInteractions_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -271,6 +284,8 @@ type VideoInteractServer interface {
 	SetVideoFavorite(context.Context, *SetVideoFavoriteReq) (*SetVideoFavoriteResp, error)
 	// 仅供可信用户服务注销账号时调用，只清理收藏关系，个人视频状态留待后续统一删除。
 	CleanupUserFavorites(context.Context, *CleanupUserFavoritesReq) (*emptypb.Empty, error)
+	// 仅供可信用户服务注销账号时调用，统一删除个人互动记录，保留内容及历史统计。
+	CleanupUserInteractions(context.Context, *CleanupUserInteractionsReq) (*emptypb.Empty, error)
 	VideoThrowShells(context.Context, *VideoThrowShellsReq) (*emptypb.Empty, error)
 	VideoThrowShellsRevert(context.Context, *VideoThrowShellsReq) (*emptypb.Empty, error)
 	// 记录登录用户的分享，同一用户和视频仅首次计数。
@@ -307,6 +322,9 @@ func (UnimplementedVideoInteractServer) SetVideoFavorite(context.Context, *SetVi
 }
 func (UnimplementedVideoInteractServer) CleanupUserFavorites(context.Context, *CleanupUserFavoritesReq) (*emptypb.Empty, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method CleanupUserFavorites not implemented")
+}
+func (UnimplementedVideoInteractServer) CleanupUserInteractions(context.Context, *CleanupUserInteractionsReq) (*emptypb.Empty, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method CleanupUserInteractions not implemented")
 }
 func (UnimplementedVideoInteractServer) VideoThrowShells(context.Context, *VideoThrowShellsReq) (*emptypb.Empty, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method VideoThrowShells not implemented")
@@ -439,6 +457,24 @@ func _VideoInteract_CleanupUserFavorites_Handler(srv interface{}, ctx context.Co
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(VideoInteractServer).CleanupUserFavorites(ctx, req.(*CleanupUserFavoritesReq))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _VideoInteract_CleanupUserInteractions_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CleanupUserInteractionsReq)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(VideoInteractServer).CleanupUserInteractions(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: VideoInteract_CleanupUserInteractions_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(VideoInteractServer).CleanupUserInteractions(ctx, req.(*CleanupUserInteractionsReq))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -717,6 +753,10 @@ var VideoInteract_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "CleanupUserFavorites",
 			Handler:    _VideoInteract_CleanupUserFavorites_Handler,
+		},
+		{
+			MethodName: "CleanupUserInteractions",
+			Handler:    _VideoInteract_CleanupUserInteractions_Handler,
 		},
 		{
 			MethodName: "VideoThrowShells",

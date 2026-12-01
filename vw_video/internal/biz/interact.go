@@ -41,6 +41,12 @@ type InteractRepo interface {
 	CheckUserDeleting(ctx context.Context, userID int64) error
 	// DeleteUserFavoriteRelations 硬删除本人的全部收藏关系，包含软删除记录，不改变视频统计。
 	DeleteUserFavoriteRelations(ctx context.Context, userID int64) error
+	// DeleteUserCommentLikes 注销时硬删除本人的全部评论点赞关系，不回扣评论点赞数。
+	DeleteUserCommentLikes(ctx context.Context, userID int64) error
+	// DeleteUserBarrageLikes 注销时硬删除本人的全部弹幕点赞关系，不回扣弹幕点赞数。
+	DeleteUserBarrageLikes(ctx context.Context, userID int64) error
+	// DeleteUserVideoStatuses 注销时硬删除本人全部视频状态，包含软删除记录。
+	DeleteUserVideoStatuses(ctx context.Context, userID int64) error
 
 	UpdateVideoShells(ctx context.Context, tx *sql.Tx, videoID int64, countShells int32) error
 	// EnsureShareStatus 确保个人状态行存在，保留已有互动字段。
