@@ -67,6 +67,14 @@ func (s *InteractService) CleanupUserInteractions(ctx context.Context, req *inte
 	return &emptypb.Empty{}, nil
 }
 
+// CleanupUserVideos 仅在视频记录及当前实例的用户媒体目录均清理成功后返回成功。
+func (s *InteractService) CleanupUserVideos(ctx context.Context, req *interactv1.CleanupUserVideosReq) (*emptypb.Empty, error) {
+	if err := s.interactUsecase.CleanupUserVideos(ctx, req.GetUserId()); err != nil {
+		return nil, err
+	}
+	return &emptypb.Empty{}, nil
+}
+
 func (s *InteractService) VideoThrowShells(ctx context.Context, req *interactv1.VideoThrowShellsReq) (*emptypb.Empty, error) {
 	err := s.interactUsecase.UpdateVideoShells(ctx, req.VideoId, req.Shells)
 	if err != nil {

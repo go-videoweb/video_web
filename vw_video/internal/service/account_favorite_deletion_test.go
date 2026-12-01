@@ -69,6 +69,11 @@ func TestCleanupUserFavoritesGRPC(t *testing.T) {
 	}
 	defer conn.Close()
 	client := interactv1.NewVideoInteractClient(conn)
+	repo.failure = errors.New("account status unavailable")
+	if response, err := client.CleanupUserVideos(ctx, &interactv1.CleanupUserVideosReq{UserId: 7}); err == nil || response != nil || repo.userID != 7 {
+		t.Fatalf("视频清理未先验证账号状态: %v", err)
+	}
+	repo.failure = nil
 	resp, err := client.CleanupUserFavorites(ctx, &interactv1.CleanupUserFavoritesReq{UserId: 9007199254740993})
 	if err != nil || resp == nil {
 		t.Fatalf("清理 RPC 未正确执行: %v", err)

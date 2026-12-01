@@ -92,3 +92,6 @@ func TestUploadVideoInfoUsecaseReturnsZeroOnSaveFailure(t *testing.T) {
 		t.Fatal("failed save must return zero ID and an error")
 	}
 }
+
+// CheckUserActive 模拟正常上传账号，注销场景由专用测试覆盖。
+func (r *metadataRepo) CheckUserActive(context.Context, int64) error { return nil }

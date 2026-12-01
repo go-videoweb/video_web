@@ -93,4 +93,7 @@ const (
 	InteractionStateConflict                 // INTERACTION_STATE_CONFLICT
 	PublishedVideoNotFound                   // VIDEO_NOT_FOUND
 	VideoTitleRequired                       // VIDEO_TITLE_REQUIRED
+	AccountMediaBusy                         // ACCOUNT_MEDIA_BUSY
+	AccountMediaPathInvalid                  // ACCOUNT_MEDIA_PATH_INVALID
+	AccountMediaDeleteFailed                 // ACCOUNT_MEDIA_DELETE_FAILED
 )
