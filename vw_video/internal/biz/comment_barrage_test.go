@@ -116,6 +116,37 @@ func TestFlatRepliesWithFullReference(t *testing.T) {
 	}
 }
 
+// TestCommentReadingKeepsMissingAuthors 验证评论读取不依赖作者资料，保留原发布者 ID、正文及直接引用。
+// 作者是否存在由用户信息接口单独判断，不能据此把保留的主评论、回复或引用当作已删除。
+func TestCommentReadingKeepsMissingAuthors(t *testing.T) {
+	root := &model.Comment{CommentID: 1, RootID: 1, ParentID: -1, VideoID: 9, PublisherID: 8, Content: "已注销作者的主评论"}
+	reply := &model.Comment{CommentID: 2, RootID: 1, ParentID: 1, VideoID: 9, PublisherID: 8, Content: "已注销作者的回复"}
+	r := &commentPageRepo{rows: []*model.Comment{root}}
+	u := NewVideoCommentUsecase(r, optionalViewerTransaction{}, log.NewStdLogger(io.Discard))
+	page, err := u.GetCommentList(context.Background(), &comments.GetCommentListReq{VideoId: 9, UserId: 7})
+	if err != nil || len(page.GetComments()) != 1 {
+		t.Fatalf("保留的主评论不可读: %v %v", page, err)
+	}
+	if page.Comments[0].PublisherId != 8 || page.Comments[0].Content != root.Content {
+		t.Fatal("主评论原作者或正文被覆盖")
+	}
+	r.rows, r.parents = []*model.Comment{reply}, []*model.Comment{root}
+	pageReplies, err := u.GetCommentReplies(context.Background(), &comments.GetCommentRepliesReq{VideoId: 9, CommentId: 1, UserId: 7})
+	if err != nil || len(pageReplies.GetReplies()) != 1 {
+		t.Fatalf("保留的回复不可读: %v %v", pageReplies, err)
+	}
+	item := pageReplies.Replies[0]
+	if item.PublisherId != 8 || item.Content != reply.Content {
+		t.Fatal("回复原作者或正文被覆盖")
+	}
+	if item.Reference == nil {
+		t.Fatal("回复未返回直接引用")
+	}
+	if item.Reference.Unavailable || item.Reference.PublisherId != 8 || item.Reference.Content != root.Content {
+		t.Fatal("仍存在的引用被当作已删除", item.Reference)
+	}
+}
+
 // TestBarrageCursorAndSendValidation 验证整数秒、同秒 ID、播放区间和发送参数边界。
 func TestBarrageCursorAndSendValidation(t *testing.T) {
 	req := &interact.GetBarragesReq{VideoId: 9, UserId: 7, StartSecond: 0, EndSecond: 60}

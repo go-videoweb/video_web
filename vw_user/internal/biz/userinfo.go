@@ -87,8 +87,16 @@ func NewUserInfoUsecase(repo UserInfoRepo, captcha CaptchaRepo, logger log.Logge
 	}
 }
 
+// GetUserinfo 读取正常账号资料，明确区分无效 ID、用户不存在和查询故障。
+// 注销中账号也按不存在处理，前端据此显示作者已注销；其他故障仍按获取资料失败返回。
 func (uic *UserInfoUsecase) GetUserinfo(ctx context.Context, userId int64) (*domain.UserInfo, error) {
+	if userId <= 0 {
+		return nil, errdef.ErrInvalidUserID
+	}
 	user, err := uic.infoRepo.GetUserInfoByUserId(ctx, userId)
+	if stderr.Is(err, errdef.ErrUserNotFoundByID) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, helper.HandleError(errdef.ErrGetUserInfoFailed, err)
 	}
