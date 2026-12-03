@@ -28,6 +28,14 @@ service Identity {
             body: "*"
         };
     };
+
+    // 注销当前登录账号；目标身份只取鉴权上下文。
+    rpc DeleteAccount(DeleteAccountRequest) returns (DeleteAccountResp) {
+        option (google.api.http) = {
+            post: "/api/v1/user/account/delete"
+            body: "*"
+        };
+    }
 }
 
 //用户登录所需请求、响应
@@ -81,4 +89,16 @@ message LogoutRequest {
 message LogoutResp {
     int32 status_code = 1;
     string msg        = 2;
+}
+
+message DeleteAccountRequest {
+    // 再次确认当前密码，不允许客户端指定待注销用户 ID。
+    string password = 1;
+}
+
+message DeleteAccountResp {
+    // 仅在关联数据、文件及用户记录全部删除后返回成功。
+    int32 status_code = 1;
+    // 注销执行结果；待重试或失败状态通过现有错误编码器返回。
+    string msg = 2;
 }

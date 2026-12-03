@@ -25,7 +25,8 @@ var ProviderSet = wire.NewSet(
 	NewCaptRepo,
 	NewFileRepo,
 	NewFavoritesRepo,
-	NewVideoFavoriteDeletionRepo,
+	NewVideoAccountDeletionRepo,
+	NewAccountDeletionRetrySender,
 	NewFollowRepo,
 	NewTransaction,
 )

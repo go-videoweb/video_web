@@ -33,6 +33,8 @@ func (uc *UserIdentityUsecase) PrepareAccountDeletion(ctx context.Context, userI
 		}
 	case UserStatusDeleting:
 		// 前次可能在 Redis 清理时失败，保留状态并允许可信调用方再次清理会话。
+	case UserStatusDeletionFailed:
+		return errdef.ErrAccountDeletionFailed
 	default:
 		return errdef.ErrUserAccountUnavailable
 	}

@@ -41,7 +41,7 @@ func (r *statusRPCRepo) GetUserStatus(_ context.Context, userID int64) (int64, e
 func TestCheckUserActiveGRPC(t *testing.T) {
 	logger := log.NewStdLogger(io.Discard)
 	repo := &statusRPCRepo{}
-	service := NewUserIdentityService(biz.NewUserIdentityUsecase(repo, nil, nil, logger), logger)
+	service := NewUserIdentityService(biz.NewUserIdentityUsecase(repo, nil, nil, logger), nil, logger)
 	listener := bufconn.Listen(1024 * 1024)
 	server := grpc.NewServer(grpc.UnaryInterceptor(func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		resp, err := handler(ctx, req)

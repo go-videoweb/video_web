@@ -18,15 +18,16 @@ type favoriteMetadataDeletionKey struct{}
 
 // favoriteMetadataDeletionMemory 区分已提交的视频侧状态和可回滚的用户侧收藏夹。
 type favoriteMetadataDeletionMemory struct {
-	FavoritesRepo                             // 未使用的普通收藏夹方法。
-	UserIdentityRepo                          // 未使用的账号操作。
-	status           int64                    // 待注销账号状态。
-	lists            map[int64]model.Favorite // 收藏夹元信息。
-	fail             string                   // 注入故障的阶段。
-	videoCleaned     bool                     // 视频侧已独立提交的清理结果。
-	videoCalls       int                      // 视频 RPC 调用次数。
-	transactions     int                      // 用户侧本地事务次数。
-	deleteCalls      int                      // 按用户统一删除收藏夹的调用次数。
+	FavoritesRepo                                     // 未使用的普通收藏夹方法。
+	UserIdentityRepo                                  // 未使用的账号操作。
+	VideoAccountDeletionRepo                          // 不调用的其他视频清理步骤。
+	status                   int64                    // 待注销账号状态。
+	lists                    map[int64]model.Favorite // 收藏夹元信息。
+	fail                     string                   // 注入故障的阶段。
+	videoCleaned             bool                     // 视频侧已独立提交的清理结果。
+	videoCalls               int                      // 视频 RPC 调用次数。
+	transactions             int                      // 用户侧本地事务次数。
+	deleteCalls              int                      // 按用户统一删除收藏夹的调用次数。
 }
 
 // newFavoriteMetadataDeletionMemory 构造本人两个收藏夹及他人收藏夹。

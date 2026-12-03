@@ -39,14 +39,14 @@ type FavoritesRepo interface {
 
 type FavoritesUsecase struct {
 	repo         FavoritesRepo
-	identityRepo UserIdentityRepo          // 清理前读取账号注销状态。
-	videoRepo    VideoFavoriteDeletionRepo // 请求视频侧清理收藏关系。
+	identityRepo UserIdentityRepo         // 清理前读取账号注销状态。
+	videoRepo    VideoAccountDeletionRepo // 请求视频侧清理收藏关系。
 	logger       *log.Helper
 	tx           mysqlutil.Transaction
 }
 
 // NewFavoritesUsecase 组装收藏夹用例，注销时通过视频仓储边界请求视频侧清理。
-func NewFavoritesUsecase(repo FavoritesRepo, identityRepo UserIdentityRepo, videoRepo VideoFavoriteDeletionRepo, tx mysqlutil.Transaction, logger log.Logger) *FavoritesUsecase {
+func NewFavoritesUsecase(repo FavoritesRepo, identityRepo UserIdentityRepo, videoRepo VideoAccountDeletionRepo, tx mysqlutil.Transaction, logger log.Logger) *FavoritesUsecase {
 	return &FavoritesUsecase{
 		repo:         repo,
 		identityRepo: identityRepo,

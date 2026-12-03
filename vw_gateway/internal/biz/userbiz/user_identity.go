@@ -44,6 +44,8 @@ type UserIdentityRepo interface {
 	Register(ctx context.Context, registerInfo *RegisterInfo) (userID int64, isAdmin bool, err error)
 	Login(ctx context.Context, username, password string) (*LoginResponse, error)
 	Logout(ctx context.Context, userId string) error
+	// DeleteAccount 转发可信身份和当前密码，不在网关组合清理步骤。
+	DeleteAccount(ctx context.Context, userID int64, password string) error
 }
 
 type UserIdentityUsecase struct {
@@ -58,6 +60,11 @@ func NewUserIdentityUsecase(repo UserIdentityRepo, jwt *auth.JWTAuth, logger log
 		jwt:          jwt,
 		logger:       log.NewHelper(logger),
 	}
+}
+
+// DeleteAccount 单次请求用户服务的完整注销用例，不预读状态或创建分布式事务。
+func (uc *UserIdentityUsecase) DeleteAccount(ctx context.Context, userID int64, password string) error {
+	return uc.identityRepo.DeleteAccount(ctx, userID, password)
 }
 
 // Register 在创建用户后签发并缓存登录态，使注册返回的双 token 可立即用于头像更新。

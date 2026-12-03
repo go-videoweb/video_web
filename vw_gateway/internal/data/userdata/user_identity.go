@@ -74,3 +74,9 @@ func (u *userIdentityRepo) CheckUserActive(ctx context.Context, userID int64) er
 	_, err := u.data.userIdentityClient.CheckUserActive(ctx, &idv1.CheckUserActiveReq{UserId: userID})
 	return err
 }
+
+// DeleteAccount 只传递首次注销的身份和密码，保留下游的待重试、失败及发送故障错误。
+func (u *userIdentityRepo) DeleteAccount(ctx context.Context, userID int64, password string) error {
+	_, err := u.data.userIdentityClient.DeleteAccount(ctx, &idv1.DeleteAccountReq{UserId: userID, Password: password})
+	return err
+}

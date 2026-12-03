@@ -76,3 +76,19 @@ func (u *userIdentityRepo) DeleteDeletingUser(ctx context.Context, userID int64)
 	}
 	return result.RowsAffected == 1, nil
 }
+
+// MarkAccountDeletionFailed 按用户 ID 和注销中状态更新失败状态及版本，不覆盖正常或已失败账号。
+// 零行由 biz 区分已删除、重复标记及状态冲突；不在仓储内开启事务。
+func (u *userIdentityRepo) MarkAccountDeletionFailed(ctx context.Context, userID int64) (bool, error) {
+	user := getQuery(ctx).User
+	result, err := user.WithContext(ctx).Where(
+		user.UserID.Eq(userID), user.Status.Eq(biz.UserStatusDeleting),
+	).UpdateSimple(user.Status.Value(biz.UserStatusDeletionFailed), field.NewInt64(user.TableName(), "version").Add(1))
+	if err != nil {
+		return false, err
+	}
+	if result.RowsAffected > 1 {
+		return false, errdef.ErrAccountDeletionConflict
+	}
+	return result.RowsAffected == 1, nil
+}

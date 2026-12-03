@@ -20,12 +20,14 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	Identity_CacheAccessToken_FullMethodName  = "/user.v1.id.Identity/CacheAccessToken"
-	Identity_Register_FullMethodName          = "/user.v1.id.Identity/Register"
-	Identity_Login_FullMethodName             = "/user.v1.id.Identity/Login"
-	Identity_Logout_FullMethodName            = "/user.v1.id.Identity/Logout"
-	Identity_CheckUserActive_FullMethodName   = "/user.v1.id.Identity/CheckUserActive"
-	Identity_CheckUserDeleting_FullMethodName = "/user.v1.id.Identity/CheckUserDeleting"
+	Identity_CacheAccessToken_FullMethodName     = "/user.v1.id.Identity/CacheAccessToken"
+	Identity_Register_FullMethodName             = "/user.v1.id.Identity/Register"
+	Identity_Login_FullMethodName                = "/user.v1.id.Identity/Login"
+	Identity_Logout_FullMethodName               = "/user.v1.id.Identity/Logout"
+	Identity_CheckUserActive_FullMethodName      = "/user.v1.id.Identity/CheckUserActive"
+	Identity_CheckUserDeleting_FullMethodName    = "/user.v1.id.Identity/CheckUserDeleting"
+	Identity_DeleteAccount_FullMethodName        = "/user.v1.id.Identity/DeleteAccount"
+	Identity_RetryAccountDeletion_FullMethodName = "/user.v1.id.Identity/RetryAccountDeletion"
 )
 
 // IdentityClient is the client API for Identity service.
@@ -40,6 +42,10 @@ type IdentityClient interface {
 	CheckUserActive(ctx context.Context, in *CheckUserActiveReq, opts ...grpc.CallOption) (*emptypb.Empty, error)
 	// 供可信服务在清理关联数据前确认账号已经进入注销中。
 	CheckUserDeleting(ctx context.Context, in *CheckUserDeletingReq, opts ...grpc.CallOption) (*emptypb.Empty, error)
+	// 首次注销：用户 ID 由网关鉴权提供，并再次确认当前密码。
+	DeleteAccount(ctx context.Context, in *DeleteAccountReq, opts ...grpc.CallOption) (*emptypb.Empty, error)
+	// 仅供可信后台消费者续办，不接收密码或旧登录凭证，不暴露为 HTTP 接口。
+	RetryAccountDeletion(ctx context.Context, in *RetryAccountDeletionReq, opts ...grpc.CallOption) (*emptypb.Empty, error)
 }
 
 type identityClient struct {
@@ -110,6 +116,26 @@ func (c *identityClient) CheckUserDeleting(ctx context.Context, in *CheckUserDel
 	return out, nil
 }
 
+func (c *identityClient) DeleteAccount(ctx context.Context, in *DeleteAccountReq, opts ...grpc.CallOption) (*emptypb.Empty, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(emptypb.Empty)
+	err := c.cc.Invoke(ctx, Identity_DeleteAccount_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *identityClient) RetryAccountDeletion(ctx context.Context, in *RetryAccountDeletionReq, opts ...grpc.CallOption) (*emptypb.Empty, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(emptypb.Empty)
+	err := c.cc.Invoke(ctx, Identity_RetryAccountDeletion_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // IdentityServer is the server API for Identity service.
 // All implementations must embed UnimplementedIdentityServer
 // for forward compatibility.
@@ -122,6 +148,10 @@ type IdentityServer interface {
 	CheckUserActive(context.Context, *CheckUserActiveReq) (*emptypb.Empty, error)
 	// 供可信服务在清理关联数据前确认账号已经进入注销中。
 	CheckUserDeleting(context.Context, *CheckUserDeletingReq) (*emptypb.Empty, error)
+	// 首次注销：用户 ID 由网关鉴权提供，并再次确认当前密码。
+	DeleteAccount(context.Context, *DeleteAccountReq) (*emptypb.Empty, error)
+	// 仅供可信后台消费者续办，不接收密码或旧登录凭证，不暴露为 HTTP 接口。
+	RetryAccountDeletion(context.Context, *RetryAccountDeletionReq) (*emptypb.Empty, error)
 	mustEmbedUnimplementedIdentityServer()
 }
 
@@ -149,6 +179,12 @@ func (UnimplementedIdentityServer) CheckUserActive(context.Context, *CheckUserAc
 }
 func (UnimplementedIdentityServer) CheckUserDeleting(context.Context, *CheckUserDeletingReq) (*emptypb.Empty, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method CheckUserDeleting not implemented")
+}
+func (UnimplementedIdentityServer) DeleteAccount(context.Context, *DeleteAccountReq) (*emptypb.Empty, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method DeleteAccount not implemented")
+}
+func (UnimplementedIdentityServer) RetryAccountDeletion(context.Context, *RetryAccountDeletionReq) (*emptypb.Empty, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method RetryAccountDeletion not implemented")
 }
 func (UnimplementedIdentityServer) mustEmbedUnimplementedIdentityServer() {}
 func (UnimplementedIdentityServer) testEmbeddedByValue()                  {}
@@ -279,6 +315,42 @@ func _Identity_CheckUserDeleting_Handler(srv interface{}, ctx context.Context, d
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Identity_DeleteAccount_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeleteAccountReq)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(IdentityServer).DeleteAccount(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Identity_DeleteAccount_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(IdentityServer).DeleteAccount(ctx, req.(*DeleteAccountReq))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Identity_RetryAccountDeletion_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RetryAccountDeletionReq)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(IdentityServer).RetryAccountDeletion(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Identity_RetryAccountDeletion_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(IdentityServer).RetryAccountDeletion(ctx, req.(*RetryAccountDeletionReq))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // Identity_ServiceDesc is the grpc.ServiceDesc for Identity service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -309,6 +381,14 @@ var Identity_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "CheckUserDeleting",
 			Handler:    _Identity_CheckUserDeleting_Handler,
+		},
+		{
+			MethodName: "DeleteAccount",
+			Handler:    _Identity_DeleteAccount_Handler,
+		},
+		{
+			MethodName: "RetryAccountDeletion",
+			Handler:    _Identity_RetryAccountDeletion_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

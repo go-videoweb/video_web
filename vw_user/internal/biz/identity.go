@@ -22,6 +22,8 @@ type UserIdentityRepo interface {
 	GetUserForDeletion(ctx context.Context, userID int64) (*model.User, error)
 	// MarkUserDeleting 按读取到的版本将正常账号改为注销中，并检查影响行数。
 	MarkUserDeleting(ctx context.Context, userID, version int64) error
+	// MarkAccountDeletionFailed 只将状态 1 改为状态 2，返回是否实际更新用户行。
+	MarkAccountDeletionFailed(ctx context.Context, userID int64) (bool, error)
 	// DeleteUserLevel 硬删除该用户的等级记录，零行也视为已清理。
 	DeleteUserLevel(ctx context.Context, userID int64) error
 	// DeleteUserSearchHistory 硬删除该用户全部搜索历史，包括历史软删除记录。

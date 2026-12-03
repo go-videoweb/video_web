@@ -22,3 +22,21 @@ var ErrAccountFilesPathInvalid = kerr.New(ecode.AccountFilesPathInvalid, "ACCOUN
 
 // ErrAccountFilesDeleteFailed 表示数据库清理已提交，本实例文件删除失败，需要重试。
 var ErrAccountFilesDeleteFailed = kerr.New(ecode.AccountFilesDeleteFailed, "ACCOUNT_FILES_DELETE_FAILED", "用户文件清理失败，请重试处理")
+
+// ErrAccountDeletionRetryNotConfigured 表示发送实现尚未接入，不得假装消息已发送。
+var ErrAccountDeletionRetryNotConfigured = kerr.New(ecode.AccountDeletionRetryNotConfigured, "ACCOUNT_DELETION_RETRY_NOT_CONFIGURED", "注销重试消息发送尚未配置")
+
+// ErrAccountDeletionRetryPublishFailed 表示注销未完成，重试任务也未能确认发送。
+var ErrAccountDeletionRetryPublishFailed = kerr.New(ecode.AccountDeletionRetryPublishFailed, "ACCOUNT_DELETION_RETRY_PUBLISH_FAILED", "注销未完成且重试消息发送失败，需要继续处理")
+
+// ErrAccountDeletionRetryScheduled 表示清理未完成，但发送接口已确认接收下一轮任务。
+var ErrAccountDeletionRetryScheduled = kerr.New(ecode.AccountDeletionRetryScheduled, "ACCOUNT_DELETION_RETRY_SCHEDULED", "注销尚未完成，已安排重试")
+
+// ErrAccountDeletionFailed 表示已进入状态 2，停止自动清理并等待人工介入。
+var ErrAccountDeletionFailed = kerr.New(ecode.AccountDeletionFailed, "ACCOUNT_DELETION_FAILED", "注销重试已耗尽，请人工处理")
+
+// ErrInvalidAccountDeletionRetry 表示内部续办请求的轮次不在约定范围内。
+var ErrInvalidAccountDeletionRetry = kerr.New(ecode.InvalidAccountDeletionRetry, "INVALID_ACCOUNT_DELETION_RETRY", "注销重试轮次无效")
+
+// ErrAccountDeletionFailureStateWriteFailed 表示重试耗尽但失败状态尚未确认写入，任务仍需续办。
+var ErrAccountDeletionFailureStateWriteFailed = kerr.New(ecode.AccountDeletionFailureStateWriteFailed, "ACCOUNT_DELETION_FAILURE_STATE_WRITE_FAILED", "注销失败状态写入失败，需要重试处理")

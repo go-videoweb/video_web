@@ -125,4 +125,10 @@ const (
 	AccountFilesBusy                                       // ACCOUNT_FILES_BUSY
 	AccountFilesPathInvalid                                // ACCOUNT_FILES_PATH_INVALID
 	AccountFilesDeleteFailed                               // ACCOUNT_FILES_DELETE_FAILED
+	AccountDeletionRetryNotConfigured                      // ACCOUNT_DELETION_RETRY_NOT_CONFIGURED
+	AccountDeletionRetryPublishFailed                      // ACCOUNT_DELETION_RETRY_PUBLISH_FAILED
+	AccountDeletionRetryScheduled                          // ACCOUNT_DELETION_RETRY_SCHEDULED
+	AccountDeletionFailed                                  // ACCOUNT_DELETION_FAILED
+	InvalidAccountDeletionRetry                            // INVALID_ACCOUNT_DELETION_RETRY
+	AccountDeletionFailureStateWriteFailed                 // ACCOUNT_DELETION_FAILURE_STATE_WRITE_FAILED
 )

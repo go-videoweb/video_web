@@ -68,6 +68,7 @@ func TestCheckUserActive(t *testing.T) {
 	}{
 		{name: "active", id: 7, status: UserStatusActive, reads: 1},
 		{name: "deleting", id: 7, status: UserStatusDeleting, reads: 1, want: errdef.ErrUserAccountUnavailable},
+		{name: "deletion failed", id: 7, status: UserStatusDeletionFailed, reads: 1, want: errdef.ErrUserAccountUnavailable},
 		{name: "unknown status", id: 7, status: 9, reads: 1, want: errdef.ErrUserAccountUnavailable},
 		{name: "missing", id: 7, err: errdef.ErrUserNotFoundByID, reads: 1, want: errdef.ErrUserNotFoundByID},
 		{name: "database failure", id: 7, err: failure, reads: 1, want: failure},

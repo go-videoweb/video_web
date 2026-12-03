@@ -21,6 +21,12 @@ service Identity {
 
     // 供可信服务在清理关联数据前确认账号已经进入注销中。
     rpc CheckUserDeleting(CheckUserDeletingReq) returns (google.protobuf.Empty) {}
+
+    // 首次注销：用户 ID 由网关鉴权提供，并再次确认当前密码。
+    rpc DeleteAccount(DeleteAccountReq) returns (google.protobuf.Empty) {}
+
+    // 仅供可信后台消费者续办，不接收密码或旧登录凭证，不暴露为 HTTP 接口。
+    rpc RetryAccountDeletion(RetryAccountDeletionReq) returns (google.protobuf.Empty) {}
 }
 
 message CacheAccessTokenReq {
@@ -70,4 +76,19 @@ message CheckUserActiveReq {
 message CheckUserDeletingReq {
     // 待清理关联数据的用户 ID，必须为正数。
     int64 user_id = 1;
+}
+
+message DeleteAccountReq {
+    // 已通过网关鉴权的账号 ID。
+    int64 user_id = 1;
+    // 用户本次输入的当前密码，不进入重试消息。
+    string password = 2;
+}
+
+// RetryAccountDeletionReq 同时作为重试发送接口的任务契约，仅包含续办所需信息。
+message RetryAccountDeletionReq {
+    // 已进入注销中的账号 ID。
+    int64 user_id = 1;
+    // 本次自动重试轮次，取值 1 至 5，首次同步执行不计入。
+    uint32 retry_count = 2;
 }

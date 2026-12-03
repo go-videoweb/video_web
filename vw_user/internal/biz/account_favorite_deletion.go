@@ -5,10 +5,14 @@ import (
 	"vw_user/internal/pkg/ecode/errdef"
 )
 
-// VideoFavoriteDeletionRepo 是用户服务请求视频侧收藏清理的边界，不直接操作视频域表。
-type VideoFavoriteDeletionRepo interface {
+// VideoAccountDeletionRepo 是用户服务请求视频侧注销清理的边界，不直接访问视频域表。
+type VideoAccountDeletionRepo interface {
 	// CleanupUserFavorites 清理指定注销账号的收藏关系，个人视频状态留待后续统一删除。
 	CleanupUserFavorites(ctx context.Context, userID int64) error
+	// CleanupUserInteractions 删除个人互动记录，保留内容的历史统计。
+	CleanupUserInteractions(ctx context.Context, userID int64) error
+	// CleanupUserVideos 删除本人视频及其关联记录、本地媒体文件。
+	CleanupUserVideos(ctx context.Context, userID int64) error
 }
 
 // CleanupUserFavoriteData 先请求视频服务清理收藏，再以本地事务删除用户收藏夹元信息。

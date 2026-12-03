@@ -10,6 +10,7 @@ import (
 var ProviderSet = wire.NewSet(
 	NewUserIdentityUsecase,
 	NewAccountDeletionUsecase,
+	NewAccountDeletionWorkflow,
 	NewUserInfoUsecase,
 	NewCaptchaUsecase,
 	NewFileUsecase,

@@ -10,6 +10,8 @@ const (
 	UserStatusActive int64 = 0
 	// UserStatusDeleting 表示账号正在注销，清理完成后将硬删除用户记录。
 	UserStatusDeleting int64 = 1
+	// UserStatusDeletionFailed 表示自动注销重试耗尽，账号保留供人工处理。
+	UserStatusDeletionFailed int64 = 2
 )
 
 // CheckUserActive 校验用户存在且处于正常状态，数据库故障原样返回。

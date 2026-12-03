@@ -93,6 +93,7 @@ func TestPrepareAccountDeletion(t *testing.T) {
 	}{
 		{name: "active", wantStatus: UserStatusDeleting, wantCalls: []string{"read", "password", "mark", "cache"}},
 		{name: "already deleting", status: UserStatusDeleting, wantStatus: UserStatusDeleting, wantCalls: []string{"read", "password", "cache"}},
+		{name: "failed requires manual intervention", status: UserStatusDeletionFailed, want: errdef.ErrAccountDeletionFailed, wantStatus: UserStatusDeletionFailed, wantCalls: []string{"read", "password"}},
 		{name: "wrong password", wrongPassword: true, want: errdef.ErrUserPasswordError, wantCalls: []string{"read", "password"}},
 		{name: "deleting still requires password", status: UserStatusDeleting, wrongPassword: true, want: errdef.ErrUserPasswordError, wantStatus: UserStatusDeleting, wantCalls: []string{"read", "password"}},
 		{name: "missing user", readErr: errdef.ErrUserNotFoundByID, want: errdef.ErrUserNotFoundByID, wantCalls: []string{"read"}},

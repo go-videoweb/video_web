@@ -6,6 +6,7 @@ import (
 	"time"
 	idv1 "vw_gateway/api/v1/user/identity"
 	"vw_gateway/internal/biz/userbiz"
+	"vw_gateway/internal/pkg/ecode/errdef"
 )
 
 type IdentityService struct {
@@ -85,4 +86,16 @@ func (uid *IdentityService) Logout(ctx context.Context, req *idv1.LogoutRequest)
 // CheckUserActive 为鉴权中间件提供内部账号状态校验，不注册为 HTTP 业务接口。
 func (uid *IdentityService) CheckUserActive(ctx context.Context, userID int64) error {
 	return uid.identity.CheckUserActive(ctx, userID)
+}
+
+// DeleteAccount 仅从鉴权上下文获取目标用户，客户端请求不能替换注销身份。
+func (uid *IdentityService) DeleteAccount(ctx context.Context, req *idv1.DeleteAccountRequest) (*idv1.DeleteAccountResp, error) {
+	userID, ok := ctx.Value("user_id").(int64)
+	if !ok || userID <= 0 {
+		return nil, errdef.ErrInvalidUserIDUnauthorized
+	}
+	if err := uid.identity.DeleteAccount(ctx, userID, req.GetPassword()); err != nil {
+		return nil, err
+	}
+	return &idv1.DeleteAccountResp{StatusCode: 200, Msg: "用户注销成功"}, nil
 }

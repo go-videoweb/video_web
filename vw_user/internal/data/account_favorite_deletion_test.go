@@ -32,13 +32,49 @@ func (c *favoriteDeletionVideoClient) CleanupUserFavorites(ctx context.Context, 
 	return &emptypb.Empty{}, c.fault
 }
 
+// CleanupUserInteractions 验证个人互动清理仍使用相同的用户及上下文。
+func (c *favoriteDeletionVideoClient) CleanupUserInteractions(ctx context.Context, req *interactv1.CleanupUserInteractionsReq, _ ...grpc.CallOption) (*emptypb.Empty, error) {
+	c.calls++
+	if ctx != c.ctx || req.UserId != 7 {
+		return nil, errors.New("个人互动 RPC 身份或上下文错误")
+	}
+	return &emptypb.Empty{}, c.fault
+}
+
+// CleanupUserVideos 验证视频与文件清理保留用户身份及原始调用错误。
+func (c *favoriteDeletionVideoClient) CleanupUserVideos(ctx context.Context, req *interactv1.CleanupUserVideosReq, _ ...grpc.CallOption) (*emptypb.Empty, error) {
+	c.calls++
+	if ctx != c.ctx || req.UserId != 7 {
+		return nil, errors.New("视频清理 RPC 身份或上下文错误")
+	}
+	return &emptypb.Empty{}, c.fault
+}
+
+// TestVideoAccountDeletionRPC 验证新增的两个清理代理不会吞错、切换上下文或重复调用。
+func TestVideoAccountDeletionRPC(t *testing.T) {
+	ctx := context.Background()
+	failure := errors.New("video cleanup unavailable")
+	for _, fault := range []error{nil, failure} {
+		client := &favoriteDeletionVideoClient{ctx: ctx, fault: fault}
+		r := &videoAccountDeletionRepo{client: client}
+		for _, cleanup := range []func(context.Context, int64) error{r.CleanupUserInteractions, r.CleanupUserVideos} {
+			if err := cleanup(ctx, 7); !errors.Is(err, fault) {
+				t.Fatal("原始 RPC 错误丢失", err)
+			}
+		}
+		if client.calls != 2 {
+			t.Fatal("下游调用次数异常", client.calls)
+		}
+	}
+}
+
 // TestVideoFavoriteDeletionRPC 验证视频清理的成功与原始错误向用户用例传递。
 func TestVideoFavoriteDeletionRPC(t *testing.T) {
 	ctx := context.Background()
 	fault := errors.New("video cleanup unavailable")
 	for _, failure := range []error{nil, fault} {
 		client := &favoriteDeletionVideoClient{ctx: ctx, fault: failure}
-		err := (&videoFavoriteDeletionRepo{client: client}).CleanupUserFavorites(ctx, 7)
+		err := (&videoAccountDeletionRepo{client: client}).CleanupUserFavorites(ctx, 7)
 		if !errors.Is(err, failure) || client.calls != 1 {
 			t.Fatalf("RPC 故障丢失: %v", err)
 		}

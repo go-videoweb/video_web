@@ -12,14 +12,33 @@ import (
 type UserIdentityService struct {
 	idv1.UnimplementedIdentityServer
 	identity *biz.UserIdentityUsecase
+	deletion *biz.AccountDeletionWorkflow // 首次注销和内部续办共用的业务编排。
 	logger   *log.Helper
 }
 
-func NewUserIdentityService(identity *biz.UserIdentityUsecase, logger log.Logger) *UserIdentityService {
+// NewUserIdentityService 装配身份用例及完整注销流程。
+func NewUserIdentityService(identity *biz.UserIdentityUsecase, deletion *biz.AccountDeletionWorkflow, logger log.Logger) *UserIdentityService {
 	return &UserIdentityService{
 		identity: identity,
+		deletion: deletion,
 		logger:   log.NewHelper(logger),
 	}
+}
+
+// DeleteAccount 首次确认密码并同步清理，只有业务流程全部完成才返回成功。
+func (s *UserIdentityService) DeleteAccount(ctx context.Context, req *idv1.DeleteAccountReq) (*emptypb.Empty, error) {
+	if err := s.deletion.DeleteAccount(ctx, req.GetUserId(), req.GetPassword()); err != nil {
+		return nil, err
+	}
+	return &emptypb.Empty{}, nil
+}
+
+// RetryAccountDeletion 仅供可信后台调用，不要求已经失效的登录态，不向 HTTP 注册该方法。
+func (s *UserIdentityService) RetryAccountDeletion(ctx context.Context, req *idv1.RetryAccountDeletionReq) (*emptypb.Empty, error) {
+	if err := s.deletion.RetryAccountDeletion(ctx, req.GetUserId(), req.GetRetryCount()); err != nil {
+		return nil, err
+	}
+	return &emptypb.Empty{}, nil
 }
 
 func (s *UserIdentityService) Register(ctx context.Context, req *idv1.RegisterReq) (*idv1.RegisterResp, error) {
