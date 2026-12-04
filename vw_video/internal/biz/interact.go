@@ -37,6 +37,34 @@ type InteractRepo interface {
 	UpdateFavoriteCount(ctx context.Context, videoID, delta int64) error
 	// SetFavoriteStatus 局部 upsert 收藏状态，不覆盖其他个人数据。
 	SetFavoriteStatus(ctx context.Context, userID, videoID int64, favorite bool) error
+	// CheckUserDeleting 通过用户 RPC 确认账号允许清理，不直接读取用户域表。
+	CheckUserDeleting(ctx context.Context, userID int64) error
+	// DeleteUserFavoriteRelations 硬删除本人的全部收藏关系，包含软删除记录，不改变视频统计。
+	DeleteUserFavoriteRelations(ctx context.Context, userID int64) error
+	// DeleteUserCommentLikes 注销时硬删除本人的全部评论点赞关系，不回扣评论点赞数。
+	DeleteUserCommentLikes(ctx context.Context, userID int64) error
+	// DeleteUserBarrageLikes 注销时硬删除本人的全部弹幕点赞关系，不回扣弹幕点赞数。
+	DeleteUserBarrageLikes(ctx context.Context, userID int64) error
+	// DeleteUserVideoStatuses 注销时硬删除本人全部视频状态，包含软删除记录。
+	DeleteUserVideoStatuses(ctx context.Context, userID int64) error
+	// GetOwnedVideoIDs 读取本人所有视频 ID，包含软删除及未完成投稿。
+	GetOwnedVideoIDs(ctx context.Context, userID int64) ([]int64, error)
+	// DeleteVideoFavorites 删除目标视频下所有人的收藏关系。
+	DeleteVideoFavorites(ctx context.Context, ids []int64) error
+	// DeleteVideoStatuses 硬删除目标视频下所有人的个人状态。
+	DeleteVideoStatuses(ctx context.Context, ids []int64) error
+	// DeleteVideoCommentLikes 删除目标视频的评论点赞关系。
+	DeleteVideoCommentLikes(ctx context.Context, ids []int64) error
+	// DeleteVideoComments 硬删除目标视频下的全部主评论及回复。
+	DeleteVideoComments(ctx context.Context, ids []int64) error
+	// DeleteVideoBarrageLikes 删除目标视频下所有人的弹幕点赞关系。
+	DeleteVideoBarrageLikes(ctx context.Context, ids []int64) error
+	// DeleteVideoBarrages 硬删除目标视频的弹幕。
+	DeleteVideoBarrages(ctx context.Context, ids []int64) error
+	// DeleteVideoUploadStatuses 删除目标视频的上传状态。
+	DeleteVideoUploadStatuses(ctx context.Context, ids []int64) error
+	// DeleteOwnedVideos 按发布者及明确 ID 硬删除视频，检查影响行数。
+	DeleteOwnedVideos(ctx context.Context, userID int64, ids []int64) error
 
 	UpdateVideoShells(ctx context.Context, tx *sql.Tx, videoID int64, countShells int32) error
 	// EnsureShareStatus 确保个人状态行存在，保留已有互动字段。
@@ -67,11 +95,13 @@ type InteractUsecase struct {
 	videoinfoRepo VideoInfoRepo
 	tx            mysqlutil.Transaction
 	log           *log.Helper
+	mediaRoot     string // 注销文件清理使用的媒体根目录。
 }
 
 func NewInteractUseCase(repo InteractRepo, infoRepo VideoInfoRepo, tx mysqlutil.Transaction, logger log.Logger) *InteractUsecase {
 	return &InteractUsecase{
 		repo:          repo,
+		mediaRoot:     resourcePath,
 		videoinfoRepo: infoRepo,
 		tx:            tx,
 		log:           log.NewHelper(logger),

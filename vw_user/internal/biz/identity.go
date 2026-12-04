@@ -2,6 +2,7 @@ package biz
 
 import (
 	"context"
+	"strconv"
 	"time"
 	"unicode/utf8"
 	"util/getid"
@@ -15,6 +16,22 @@ import (
 )
 
 type UserIdentityRepo interface {
+	// GetUserStatus 读取有效用户的账号状态，不存在时返回用户不存在错误。
+	GetUserStatus(ctx context.Context, userID int64) (int64, error)
+	// GetUserForDeletion 只读取注销确认需要的身份、密码、状态和版本。
+	GetUserForDeletion(ctx context.Context, userID int64) (*model.User, error)
+	// MarkUserDeleting 按读取到的版本将正常账号改为注销中，并检查影响行数。
+	MarkUserDeleting(ctx context.Context, userID, version int64) error
+	// MarkAccountDeletionFailed 只将状态 1 改为状态 2，返回是否实际更新用户行。
+	MarkAccountDeletionFailed(ctx context.Context, userID int64) (bool, error)
+	// DeleteUserLevel 硬删除该用户的等级记录，零行也视为已清理。
+	DeleteUserLevel(ctx context.Context, userID int64) error
+	// DeleteUserSearchHistory 硬删除该用户全部搜索历史，包括历史软删除记录。
+	DeleteUserSearchHistory(ctx context.Context, userID int64) error
+	// DeleteLoginRewardCache 清理该用户登录经验的 Redis 标记。
+	DeleteLoginRewardCache(ctx context.Context, userID int64) error
+	// DeleteDeletingUser 只硬删除注销中用户；返回是否实际删除了用户行。
+	DeleteDeletingUser(ctx context.Context, userID int64) (bool, error)
 	CacheAccessToken(ctx context.Context, userId, accessToken string, expiration time.Duration) error
 	AddExpForLogin(ctx context.Context, userID int64) error
 	CheckPassword(ctx context.Context, password, hashedPassword string) error
@@ -67,7 +84,15 @@ func (uc *UserIdentityUsecase) Register(ctx context.Context, registerInfo *Regis
 	return newUser.UserID, newUser.IsAdmin, nil
 }
 
+// CacheAccessToken 仅为正常账号缓存登录态，拒绝注销期间的登录结果继续建立会话。
 func (uc *UserIdentityUsecase) CacheAccessToken(ctx context.Context, userId, accessToken string, expiration time.Duration) error {
+	userID, err := strconv.ParseInt(userId, 10, 64)
+	if err != nil {
+		return errdef.ErrInvalidUserID
+	}
+	if err := uc.CheckUserActive(ctx, userID); err != nil {
+		return err
+	}
 	return uc.identityRepo.CacheAccessToken(ctx, userId, accessToken, expiration)
 }
 
@@ -137,11 +162,13 @@ func (uc *UserIdentityUsecase) handleRegisterInfo(ctx context.Context, registerI
 		Email:     email,
 		Signature: registerInfo.Signature,
 		Birthday:  registerInfo.Birthday,
+		Status:    UserStatusActive,
 	}
 
 	return newUser, nil
 }
 
+// Login 校验账号密码及正常状态，成功后增加登录经验并返回签发凭证所需的身份。
 func (uc *UserIdentityUsecase) Login(ctx context.Context, username, password string) (*idv1.LoginResp, error) {
 	userinfo, err := uc.infoRepo.GetUserInfoByUsername(ctx, username)
 	if err != nil {
@@ -150,6 +177,9 @@ func (uc *UserIdentityUsecase) Login(ctx context.Context, username, password str
 
 	err = uc.identityRepo.CheckPassword(ctx, password, userinfo.Password)
 	if err != nil {
+		return nil, err
+	}
+	if err := uc.CheckUserActive(ctx, userinfo.UserId); err != nil {
 		return nil, err
 	}
 

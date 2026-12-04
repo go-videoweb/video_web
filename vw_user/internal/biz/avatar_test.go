@@ -22,10 +22,18 @@ import (
 
 // avatarMemoryRepo 模拟一个已存在用户，不初始化真实数据库。
 type avatarMemoryRepo struct {
-	path      string // 当前头像路径，空值表示未设置。
-	updateErr error  // 模拟数据库切换失败。
-	getErr    error  // 模拟用户不存在或读取失败。
-	updates   int    // 实际执行路径更新的次数。
+	UserIdentityRepo        // 本测试不使用的身份仓储方法。
+	path             string // 当前头像路径，空值表示未设置。
+	updateErr        error  // 模拟数据库切换失败。
+	getErr           error  // 模拟用户不存在或读取失败。
+	status           int64  // 账号状态，默认正常。
+	statusErr        error  // 模拟状态读取失败。
+	updates          int    // 实际执行路径更新的次数。
+}
+
+// GetUserStatus 提供账号状态或查询错误，是否允许上传由 FileUsecase 判断。
+func (r *avatarMemoryRepo) GetUserStatus(ctx context.Context, userID int64) (int64, error) {
+	return r.status, r.statusErr
 }
 
 // GetAvatarPath 返回内存路径或模拟错误。
@@ -111,7 +119,7 @@ func avatarFixture(t *testing.T) (*FileUsecase, *avatarMemoryRepo, []byte) {
 		t.Fatal(err)
 	}
 	repo := &avatarMemoryRepo{path: path}
-	usecase := NewFileUsecase(log.NewStdLogger(io.Discard), repo)
+	usecase := NewFileUsecase(log.NewStdLogger(io.Discard), repo, repo)
 	usecase.resourceDir = root
 	return usecase, repo, original
 }

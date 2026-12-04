@@ -382,3 +382,6 @@ func TestUploadVideoFileProcessesAfterReply(t *testing.T) {
 		t.Fatal("后台 DASH 未完成")
 	}
 }
+
+// CheckUserActive 模拟正常上传账号，注销场景由专用测试覆盖。
+func (r *coverUploadRepo) CheckUserActive(context.Context, int64) error { return nil }

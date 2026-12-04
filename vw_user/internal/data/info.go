@@ -61,16 +61,17 @@ func (u *userInfoRepo) GetUserInfoByUsername(ctx context.Context, username strin
 	return info, nil
 }
 
-// GetUserInfoByUserId 读取用户信息及当前有效粉丝数，任何统计失败原样返回。
+// GetUserInfoByUserId 仅返回正常账号资料及当前有效粉丝数，注销中及不存在的用户统一返回不存在错误。
+// 查询或统计故障原样返回；被状态条件过滤的账号不再查询粉丝数。
 func (u *userInfoRepo) GetUserInfoByUserId(ctx context.Context, userid int64) (*domain.UserInfo, error) {
 	queryUser := getQuery(ctx).User
 	userDo := queryUser.WithContext(ctx)
-	userInfo, err := userDo.Where(queryUser.UserID.Eq(userid)).
+	userInfo, err := userDo.Where(queryUser.UserID.Eq(userid), queryUser.Status.Eq(biz.UserStatusActive)).
 		Select(queryUser.UserID, queryUser.Username, queryUser.IsAdmin, queryUser.Email, queryUser.CntLikes, queryUser.Password,
 			queryUser.Gender, queryUser.AvatarPath, queryUser.Birthday, queryUser.Signature, queryUser.CntFollows).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errdef.ErrUserNotFound
+			return nil, errdef.ErrUserNotFoundByID
 		}
 		return nil, err
 	}

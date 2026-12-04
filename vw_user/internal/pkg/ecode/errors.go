@@ -114,4 +114,21 @@ const (
 	RequestCodec                                    // CODEC
 	InvalidUserID                                   // INVALID_USER_ID
 	UserNotFoundByID                                // USER_NOT_FOUND
+	UserAccountUnavailable                          // USER_ACCOUNT_UNAVAILABLE
+)
+
+// 注销前置处理的错误码接续已有用户业务码，保持既有定义不变。
+const (
+	AccountDeletionConflict                  = 4150 + iota // ACCOUNT_DELETION_CONFLICT
+	AccountDeletionSessionInvalidationFailed               // ACCOUNT_DELETION_SESSION_INVALIDATION_FAILED
+	AccountDeletionNotReady                                // ACCOUNT_DELETION_NOT_READY
+	AccountFilesBusy                                       // ACCOUNT_FILES_BUSY
+	AccountFilesPathInvalid                                // ACCOUNT_FILES_PATH_INVALID
+	AccountFilesDeleteFailed                               // ACCOUNT_FILES_DELETE_FAILED
+	AccountDeletionRetryNotConfigured                      // ACCOUNT_DELETION_RETRY_NOT_CONFIGURED
+	AccountDeletionRetryPublishFailed                      // ACCOUNT_DELETION_RETRY_PUBLISH_FAILED
+	AccountDeletionRetryScheduled                          // ACCOUNT_DELETION_RETRY_SCHEDULED
+	AccountDeletionFailed                                  // ACCOUNT_DELETION_FAILED
+	InvalidAccountDeletionRetry                            // INVALID_ACCOUNT_DELETION_RETRY
+	AccountDeletionFailureStateWriteFailed                 // ACCOUNT_DELETION_FAILURE_STATE_WRITE_FAILED
 )

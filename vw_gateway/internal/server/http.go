@@ -93,7 +93,7 @@ func NewHTTPServer(
 			tracing.Server(),
 			logging.Server(logger),
 			selector.Server(
-				auth.JwtAuth(jwt.Secret, time.Duration(jwt.AccessTokenExpiration)*time.Hour, redis, NewAnonymousAllowedMatcher()),
+				auth.JwtAuth(jwt.Secret, time.Duration(jwt.AccessTokenExpiration)*time.Hour, redis, NewAnonymousAllowedMatcher(), identity.CheckUserActive),
 			).Match(NewWhitelistMatcher()).Build(),
 		),
 		// 跨域

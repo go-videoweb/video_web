@@ -56,7 +56,7 @@ func (r *favoriteStore) GetFavoritesList(_ context.Context, userId int64) ([]*mo
 func TestFavoriteCreateThenList(t *testing.T) {
 	repo := &favoriteStore{rows: []*model.Favorite{{FavoritesID: 99, UserID: 8, FavoritesName: "其他用户的私密收藏夹", IsPrivate: -1}}}
 	logger := log.NewStdLogger(io.Discard)
-	svc := NewFavoritesService(biz.NewFavoritesUsecase(repo, nil, logger), logger)
+	svc := NewFavoritesService(biz.NewFavoritesUsecase(repo, nil, nil, nil, logger), logger)
 	for _, privacy := range []int32{1, -1, 0} {
 		created, err := svc.CreateFavorites(context.Background(), &favorv1.CreateFavoritesReq{
 			UserId: 7, FavoritesName: "收藏夹", Description: "说明", IsPrivate: privacy,
@@ -102,7 +102,7 @@ func TestFavoriteCreateFailureReturnsNoID(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logger := log.NewStdLogger(io.Discard)
-			svc := NewFavoritesService(biz.NewFavoritesUsecase(&tc.repo, nil, logger), logger)
+			svc := NewFavoritesService(biz.NewFavoritesUsecase(&tc.repo, nil, nil, nil, logger), logger)
 			resp, err := svc.CreateFavorites(context.Background(), &favorv1.CreateFavoritesReq{UserId: 7, FavoritesName: "收藏夹", IsPrivate: tc.privacy})
 			if err == nil || resp != nil || tc.repo.createCalls != tc.createCalls || len(tc.repo.rows) != 0 {
 				t.Fatalf("失败时应无成功响应且不重复写入：%v %v", resp, err)
@@ -115,7 +115,7 @@ func TestFavoriteCreateFailureReturnsNoID(t *testing.T) {
 func TestFavoriteListFailure(t *testing.T) {
 	repo := &favoriteStore{listErr: errors.New("数据库不可用")}
 	logger := log.NewStdLogger(io.Discard)
-	svc := NewFavoritesService(biz.NewFavoritesUsecase(repo, nil, logger), logger)
+	svc := NewFavoritesService(biz.NewFavoritesUsecase(repo, nil, nil, nil, logger), logger)
 	for _, id := range []int64{0, -1} {
 		resp, err := svc.GetFavoritesList(context.Background(), &favorv1.GetFavoritesListReq{UserId: id})
 		if err == nil || resp != nil || repo.listCalls != 0 {

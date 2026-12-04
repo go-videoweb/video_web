@@ -34,10 +34,11 @@ func (r *fileRepo) GetAvatarPath(ctx context.Context, userID int64) (string, err
 	return user.AvatarPath, nil
 }
 
-// UpdateAvatarPath 以旧路径为条件切换头像，只更新目标字段和版本；零行不能报告成功。
+// UpdateAvatarPath 仅为正常账号按旧路径切换头像，阻止状态检查之后进入注销的在途上传更新用户行。
+// 只更新目标字段和版本；零行不能报告成功。
 func (r *fileRepo) UpdateAvatarPath(ctx context.Context, userID int64, previous, next string) error {
 	u := getQuery(ctx).User
-	result, err := u.WithContext(ctx).Where(u.UserID.Eq(userID), u.AvatarPath.Eq(previous)).
+	result, err := u.WithContext(ctx).Where(u.UserID.Eq(userID), u.AvatarPath.Eq(previous), u.Status.Eq(biz.UserStatusActive)).
 		UpdateSimple(u.AvatarPath.Value(next), field.NewInt64(u.TableName(), "version").Add(1))
 	if err != nil {
 		return err

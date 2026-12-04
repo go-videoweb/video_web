@@ -7,24 +7,25 @@ toolchain go1.23.3
 require (
 	github.com/alicebob/miniredis/v2 v2.34.0
 	github.com/dtm-labs/dtm v1.19.0
-	github.com/go-kratos/kratos/contrib/registry/consul/v2 v2.0.0-20241105072421-f8b97f675b32
+	github.com/go-kratos/kratos/contrib/registry/consul/v2 v2.0.0-20250210091908-15168b5a1b7d
 	github.com/go-kratos/kratos/v2 v2.8.3
 	github.com/go-sql-driver/mysql v1.9.1
 	github.com/google/wire v0.6.0
 	github.com/hashicorp/consul/api v1.32.0
-	github.com/redis/go-redis/v9 v9.7.1
+	github.com/redis/go-redis/v9 v9.7.3
 	github.com/spewerspew/spew v0.0.0-20230513223542-89b69fbbe2bd
-	github.com/stretchr/testify v1.9.0
+	github.com/stretchr/testify v1.10.0
 	go.uber.org/automaxprocs v1.5.1
 	golang.org/x/crypto v0.36.0
 	google.golang.org/grpc v1.65.0
-	google.golang.org/protobuf v1.34.1
+	google.golang.org/protobuf v1.36.6
 	gorm.io/driver/mysql v1.5.7
 	gorm.io/gen v0.3.26
 	gorm.io/gorm v1.25.12
 	gorm.io/plugin/dbresolver v1.5.3
 	gorm.io/plugin/optimisticlock v1.1.3
 	util v0.0.0-00010101000000-000000000000
+	vw_video v0.0.0-00010101000000-000000000000
 )
 
 require (
@@ -94,3 +95,5 @@ require (
 )
 
 replace util => ../util
+
+replace vw_video => ../vw_video

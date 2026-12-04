@@ -147,10 +147,11 @@ func (jwtAuthorizer *JWTAuth) CreateToken(userID int64, username string, isAdmin
 // JwtAuth 创建统一处理强制鉴权和游客访问的 JWT 中间件。
 // 输入：secret 为签名校验密钥；accessTokenExpireTime 为刷新后 access token 的有效时长；
 // cache 为登录态缓存；allowAnonymous 按 Kratos operation 匹配接口，nil 表示所有经过本中间件的请求须登录。
+// checkUserActive 必须提供，用于在放行身份或刷新 token 前确认账号仍可用，校验错误直接返回。
 // 输出：校验双 token 和 Redis 登录态的中间件，通过后将正用户 ID 写入 context 的 user_id。
 // 允许匿名的接口在凭证缺失或失效时以 user_id=0 执行业务，不刷新 token；Redis 故障仍返回错误。
 // 强制鉴权请求刷新成功后仍返回携带新 token 的过期错误，不继续执行业务；业务错误直接返回，不重试。
-func JwtAuth(secret string, accessTokenExpireTime time.Duration, cache redis.Cmdable, allowAnonymous func(context.Context, string) bool) middleware.Middleware {
+func JwtAuth(secret string, accessTokenExpireTime time.Duration, cache redis.Cmdable, allowAnonymous func(context.Context, string) bool, checkUserActive func(context.Context, int64) error) middleware.Middleware {
 	return func(handler middleware.Handler) middleware.Handler {
 		return func(ctx context.Context, req interface{}) (interface{}, error) {
 			// 先清除可能继承的身份，避免游客请求携带未经本次鉴权确认的用户 ID。
@@ -165,6 +166,13 @@ func JwtAuth(secret string, accessTokenExpireTime time.Duration, cache redis.Cmd
 				if anonymousAllowed && isCredentialError(err) {
 					return handler(ctx, req)
 				}
+				return nil, err
+			}
+			// Redis 中可能残留注销前的登录态，必须先校验账号，才能执行业务或刷新凭证。
+			if checkUserActive == nil {
+				return nil, errdef.INTERNAL_ERROR
+			}
+			if err := checkUserActive(ctx, session.access.UserID); err != nil {
 				return nil, err
 			}
 			if session.accessExpired {

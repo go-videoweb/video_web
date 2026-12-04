@@ -44,6 +44,8 @@ const (
 
 // VideoInfoRepo 定义公共视频信息、上传状态、个人状态和最近观看时间的仓储能力。
 type VideoInfoRepo interface {
+	// CheckUserActive 在媒体写入前通过用户 RPC 拒绝注销中账号。
+	CheckUserActive(ctx context.Context, userID int64) error
 	GetVideoInfoById(ctx context.Context, videoId int64) (*model.Video, error)
 	// GetPublishedVideoByID 只读取已完成且有效的视频。
 	GetPublishedVideoByID(ctx context.Context, videoId int64) (*model.Video, error)
@@ -192,6 +194,11 @@ func (uc *VideoInfoUsecase) UploadVideoInfo(ctx context.Context, info *videoinfo
 	if strings.TrimSpace(info.GetTitle()) == "" {
 		return 0, errdef.ErrVideoTitleRequired
 	}
+	release, err := uc.beginUserMediaWrite(ctx, info.PublisherId)
+	if err != nil {
+		return 0, err
+	}
+	defer release()
 	videoInfo := &model.Video{
 		VideoID:       getid.GetID(),
 		Title:         info.Title,
@@ -203,7 +210,7 @@ func (uc *VideoInfoUsecase) UploadVideoInfo(ctx context.Context, info *videoinfo
 		Duration:      info.Duration,
 	}
 	var insertErr error
-	err := uc.tx.WithTx(ctx, func(txCtx context.Context) error {
+	err = uc.tx.WithTx(ctx, func(txCtx context.Context) error {
 		insertErr = uc.repo.CreateBasicVideoInfo(txCtx, videoInfo)
 		if insertErr != nil {
 			return insertErr
@@ -247,6 +254,11 @@ func (uc *VideoInfoUsecase) UploadVideoFile(stream grpc.ClientStreamingServer[vi
 	}
 	videoId, publisherId := meta.VideoId, meta.PublisherId
 	ctx := stream.Context()
+	release, err := uc.beginUserMediaWrite(ctx, publisherId)
+	if err != nil {
+		return err
+	}
+	defer release()
 	if err := uc.checkVideoUploadOwner(ctx, videoId, publisherId); err != nil {
 		return err
 	}
@@ -270,7 +282,10 @@ func (uc *VideoInfoUsecase) UploadVideoFile(stream grpc.ClientStreamingServer[vi
 		return err
 	}
 	// 即使回执传输失败，已经落盘的原片仍由后台任务继续处理。
-	go uc.processVideoFile(videoId, videoFilePath)
+	// 将媒体读锁交给后台任务，清理不能在转码仍写文件时通过。
+	mediaLock := userMediaLock(publisherId)
+	mediaLock.RLock()
+	go func() { defer mediaLock.RUnlock(); uc.processVideoFile(videoId, videoFilePath) }()
 	return stream.SendAndClose(&emptypb.Empty{})
 }
 
@@ -328,10 +343,11 @@ func (uc *VideoInfoUsecase) receiveVideoFile(stream grpc.ClientStreamingServer[v
 // UploadVideoCover 接收封面，在一个事务中保存路径并推进上传状态，提交成功后发送回执。
 func (uc *VideoInfoUsecase) UploadVideoCover(stream grpc.ClientStreamingServer[videoinfov1.UploadVideoCoverReq, emptypb.Empty]) error {
 	var (
-		videoId   int64
-		coverFile *os.File
-		hasData   bool
-		committed bool
+		videoId      int64
+		coverFile    *os.File
+		hasData      bool
+		committed    bool
+		releaseMedia func() // 文件关闭及失败清理完成后才释放媒体锁。
 	)
 
 	defer func() {
@@ -340,6 +356,9 @@ func (uc *VideoInfoUsecase) UploadVideoCover(stream grpc.ClientStreamingServer[v
 			if !committed {
 				_ = os.Remove(coverFile.Name())
 			}
+		}
+		if releaseMedia != nil {
+			releaseMedia()
 		}
 	}()
 
@@ -359,6 +378,10 @@ func (uc *VideoInfoUsecase) UploadVideoCover(stream grpc.ClientStreamingServer[v
 				return errdef.ErrInvalidVideoUploadStream
 			}
 			videoId = meta.VideoId
+			releaseMedia, err = uc.beginUserMediaWrite(stream.Context(), meta.PublisherId)
+			if err != nil {
+				return err
+			}
 			ctx := stream.Context()
 			if err = uc.checkVideoUploadOwner(ctx, videoId, meta.PublisherId); err != nil {
 				return err

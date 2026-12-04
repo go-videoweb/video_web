@@ -9,6 +9,8 @@ import (
 // ProviderSet is biz providers.
 var ProviderSet = wire.NewSet(
 	NewUserIdentityUsecase,
+	NewAccountDeletionUsecase,
+	NewAccountDeletionWorkflow,
 	NewUserInfoUsecase,
 	NewCaptchaUsecase,
 	NewFileUsecase,

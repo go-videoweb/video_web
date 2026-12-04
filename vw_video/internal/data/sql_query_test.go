@@ -82,6 +82,8 @@ func (c *explicitQueryConn) QueryContext(ctx context.Context, text string, args 
 		return nil, c.state.failRead
 	}
 	switch {
+	case strings.HasPrefix(text, "SELECT `video_id` FROM `video`"):
+		return &explicitQueryRows{columns: []string{"video_id"}, values: []driver.Value{int64(9)}}, nil
 	case strings.Contains(text, "FROM `video`"):
 		count := int64(3)
 		if c.state.videoCount != nil {

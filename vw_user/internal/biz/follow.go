@@ -30,23 +30,35 @@ type FollowRelation struct {
 
 // FollowRepo 定义关注及列表持久化边界，所有写入必须使用同一本地事务上下文。
 type FollowRepo interface {
-	LockFollowOwner(context.Context, int64) error
-	CheckFollowTarget(context.Context, int64) error
+	LockFollowOwner(ctx context.Context, userID int64) error
+	CheckFollowTarget(ctx context.Context, targetID int64) error
 	// GetFollowList 同时按操作人和列表 ID 精确读取，不存在返回存储层的未找到错误。
-	GetFollowList(context.Context, int64, int64) (*model.FollowList, error)
-	GetFollowLists(context.Context, int64) ([]*model.FollowList, error)
-	FollowListNameExists(context.Context, int64, string, int64) (bool, error)
-	CreateFollowList(context.Context, *model.FollowList) error
-	RenameFollowList(context.Context, int64, int64, string) error
-	SetDefaultFollowList(context.Context, int64, int64) error
-	DeleteFollowLists(context.Context, int64, []int64) error
-	GetFollowRelation(context.Context, int64, int64) (*model.UserFollow, error)
-	CreateFollowPair(context.Context, *model.UserFollow) error
-	DeleteFollowPairs(context.Context, int64, []int64) error
-	GetFollowsInLists(context.Context, int64, []int64) ([]*model.UserFollow, error)
-	MoveFollowee(context.Context, int64, int64, int64) error
-	ChangeFollowCount(context.Context, int64, int64) error
-	GetFolloweesPage(context.Context, int64, int64, int32, int32) (*FollowPage, error)
+	GetFollowList(ctx context.Context, userID, listID int64) (*model.FollowList, error)
+	GetFollowLists(ctx context.Context, userID int64) ([]*model.FollowList, error)
+	FollowListNameExists(ctx context.Context, userID int64, name string, excludeListID int64) (bool, error)
+	CreateFollowList(ctx context.Context, row *model.FollowList) error
+	RenameFollowList(ctx context.Context, userID, listID int64, name string) error
+	SetDefaultFollowList(ctx context.Context, userID, listID int64) error
+	// DeleteFollowLists 按归属和列表 ID 删除，默认列表保护由普通删除用例校验。
+	DeleteFollowLists(ctx context.Context, userID int64, ids []int64) error
+	GetFollowRelation(ctx context.Context, userID, targetID int64) (*model.UserFollow, error)
+	CreateFollowPair(ctx context.Context, row *model.UserFollow) error
+	// DeleteFollowPairs 按明确的关注记录删除关系及对应粉丝记录，支持普通取消和注销批量清理。
+	DeleteFollowPairs(ctx context.Context, rows []*model.UserFollow) error
+	GetFollowsInLists(ctx context.Context, userID int64, ids []int64) ([]*model.UserFollow, error)
+	MoveFollowee(ctx context.Context, userID, targetID, listID int64) error
+	UpdateFollowCount(ctx context.Context, userID, delta int64) error
+	GetFolloweesPage(ctx context.Context, userID, listID int64, page, size int32) (*FollowPage, error)
+	// LockUserForFollowDeletion 锁定有效账号并读取状态和关注数，不修改数据。
+	LockUserForFollowDeletion(ctx context.Context, userID int64) (*model.User, error)
+	// GetFollowRelationsForDeletion 锁定一批该用户参与的双向关注，包含软删除记录。
+	GetFollowRelationsForDeletion(ctx context.Context, userID int64, size int) ([]*model.UserFollow, error)
+	// GetExistingFollowOwners 排除缺失和软删除用户，避免为孤立关系扣减用户计数。
+	GetExistingFollowOwners(ctx context.Context, ids []int64) ([]int64, error)
+	// DecreaseFollowingCounts 为实际失去一条有效关注的用户扣减数量，并检查下溢和影响行数。
+	DecreaseFollowingCounts(ctx context.Context, ids []int64) error
+	// DeleteUserFanRows 硬删除该用户作为关注者或被关注者的全部粉丝记录。
+	DeleteUserFanRows(ctx context.Context, userID int64) error
 }
 
 // FollowUsecase 在用户域内组合列表、双向关系和关注数量；粉丝数量由粉丝表统计。
@@ -251,15 +263,11 @@ func (u *FollowUsecase) DeleteFollowLists(ctx context.Context, userID int64, ids
 		if err != nil {
 			return err
 		}
-		targets := make([]int64, len(rows))
-		for i, row := range rows {
-			targets[i] = row.FollowUserID
-		}
-		if len(targets) > 0 {
-			if err := u.repo.DeleteFollowPairs(ctx, userID, targets); err != nil {
+		if len(rows) > 0 {
+			if err := u.repo.DeleteFollowPairs(ctx, rows); err != nil {
 				return err
 			}
-			if err := u.repo.ChangeFollowCount(ctx, userID, -int64(len(targets))); err != nil {
+			if err := u.repo.UpdateFollowCount(ctx, userID, -int64(len(rows))); err != nil {
 				return err
 			}
 		}
@@ -301,7 +309,7 @@ func (u *FollowUsecase) Follow(ctx context.Context, userID, targetID, listID int
 		if err := u.repo.CreateFollowPair(ctx, &model.UserFollow{UserID: userID, FollowUserID: targetID, FollowlistID: list.ListID}); err != nil {
 			return err
 		}
-		if err := u.repo.ChangeFollowCount(ctx, userID, 1); err != nil {
+		if err := u.repo.UpdateFollowCount(ctx, userID, 1); err != nil {
 			return err
 		}
 		result = &FollowRelation{IsFollowing: true, FollowListID: list.ListID}
@@ -332,10 +340,10 @@ func (u *FollowUsecase) Unfollow(ctx context.Context, userID, targetID int64) er
 		if row == nil {
 			return nil
 		}
-		if err := u.repo.DeleteFollowPairs(ctx, userID, []int64{targetID}); err != nil {
+		if err := u.repo.DeleteFollowPairs(ctx, []*model.UserFollow{row}); err != nil {
 			return err
 		}
-		return u.repo.ChangeFollowCount(ctx, userID, -1)
+		return u.repo.UpdateFollowCount(ctx, userID, -1)
 	})
 }
 

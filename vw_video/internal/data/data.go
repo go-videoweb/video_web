@@ -17,6 +17,7 @@ import (
 	"util/dbutil"
 	mysql2 "util/dbutil/mysqlutil"
 	favorv1 "vw_user/api/v1/favorites"
+	idv1 "vw_user/api/v1/identity"
 	infov1 "vw_user/api/v1/userinfo"
 	"vw_video/internal/conf"
 	"vw_video/internal/data/dal/model"
@@ -44,6 +45,7 @@ var ProviderSet = wire.NewSet(
 	NewRegistrar,
 	NewUserinfoClient,
 	NewFavoriteClient,
+	NewIdentityClient,
 )
 
 type keyType struct{}
@@ -57,6 +59,7 @@ type Data struct {
 	redis          *redis.ClusterClient
 	userInfoClient infov1.UserinfoClient
 	favoriteClient favorv1.FavoriteClient
+	identityClient idv1.IdentityClient // 仅通过用户 RPC 校验账号是否允许清理。
 }
 
 // NewTransaction return a util.Transaction interface.
@@ -72,6 +75,7 @@ func NewData(
 	redisCluster *redis.ClusterClient,
 	userInfoClient infov1.UserinfoClient,
 	favoriteClient favorv1.FavoriteClient,
+	identityClient idv1.IdentityClient,
 	logger log.Logger) (*Data, func(), error) {
 	cleanup := func() {
 		log.NewHelper(logger).Info("closing the data resources")
@@ -81,6 +85,7 @@ func NewData(
 		redis:          redisCluster,
 		userInfoClient: userInfoClient,
 		favoriteClient: favoriteClient,
+		identityClient: identityClient,
 	}, cleanup, nil
 }
 
@@ -179,6 +184,17 @@ func NewFavoriteClient(r registry.Discovery, s *conf.Service) favorv1.FavoriteCl
 		panic(err)
 	}
 	return favorv1.NewFavoriteClient(conn)
+}
+
+// NewIdentityClient 复用用户服务发现配置，供关联数据清理前校验注销状态。
+func NewIdentityClient(r registry.Discovery, s *conf.Service) idv1.IdentityClient {
+	conn, err := grpc.DialInsecure(context.Background(),
+		grpc.WithEndpoint(s.User.Endpoint), grpc.WithDiscovery(r),
+		grpc.WithMiddleware(recovery.Recovery(), tracing.Client()))
+	if err != nil {
+		panic(err)
+	}
+	return idv1.NewIdentityClient(conn)
 }
 
 // WithTx 使用 GORM 管理本地事务，向仓储传递同一连接，并向调用方返回提交错误。

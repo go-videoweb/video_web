@@ -60,7 +60,7 @@ func TestFollowWriteSQLOffline(t *testing.T) {
 			case "双向新增":
 				err = r.CreateFollowPair(ctx, &model.UserFollow{UserID: 7, FollowUserID: 9, FollowlistID: 13})
 			case "双向删除":
-				err = r.DeleteFollowPairs(ctx, 7, []int64{9})
+				err = r.DeleteFollowPairs(ctx, []*model.UserFollow{{UserID: 7, FollowUserID: 9}})
 			case "默认切换":
 				err = r.SetDefaultFollowList(ctx, 7, 14)
 			case "列表删除":
@@ -68,7 +68,7 @@ func TestFollowWriteSQLOffline(t *testing.T) {
 			case "移动":
 				err = r.MoveFollowee(ctx, 7, 9, 14)
 			case "关注数", "零行":
-				err = r.ChangeFollowCount(ctx, 7, -1)
+				err = r.UpdateFollowCount(ctx, 7, -1)
 			}
 			if mode == "零行" {
 				if err == nil {
@@ -92,10 +92,16 @@ func TestFollowWriteSQLOffline(t *testing.T) {
 					t.Fatal("重关注无法恢复软删除记录", texts)
 				}
 			case "双向删除":
-				if len(texts) != 2 || !strings.HasPrefix(texts[0], "DELETE FROM `user_follows`") || !strings.Contains(texts[0], "user_id = ? AND follow_user_id IN (?) AND deleted_at IS NULL") || !strings.Contains(texts[1], "follower_id = ? AND user_id IN (?)") {
+				if len(texts) != 2 || !strings.HasPrefix(texts[0], "DELETE FROM `user_follows`") {
 					t.Fatal(texts)
 				}
-				if !reflect.DeepEqual(args[0], []interface{}{int64(7), int64(9)}) || !reflect.DeepEqual(args[1], args[0]) {
+				if !strings.Contains(texts[0], "(`user_follows`.`user_id`, `user_follows`.`follow_user_id`) IN ((?,?))") {
+					t.Fatal("未按关注关系主键精确删除", texts)
+				}
+				if !strings.Contains(texts[1], "(`user_fans`.`user_id`, `user_fans`.`follower_id`) IN ((?,?))") {
+					t.Fatal("未按反向粉丝主键精确删除", texts)
+				}
+				if !reflect.DeepEqual(args[0], []interface{}{int64(7), int64(9)}) || !reflect.DeepEqual(args[1], []interface{}{int64(9), int64(7)}) {
 					t.Fatal("双向删除目标错误", args)
 				}
 			case "默认切换":
@@ -106,8 +112,11 @@ func TestFollowWriteSQLOffline(t *testing.T) {
 					t.Fatal("默认标记写反", args)
 				}
 			case "列表删除":
-				if !strings.Contains(joined, "user_id = ? AND list_id IN (?) AND is_default = ?") {
+				if !strings.Contains(joined, "user_id = ? AND list_id IN (?)") {
 					t.Fatal(texts)
+				}
+				if !reflect.DeepEqual(args[0], []interface{}{int64(7), int64(14)}) {
+					t.Fatal("列表删除未限定本人和明确的列表 ID", args)
 				}
 			case "移动":
 				if !strings.Contains(joined, "`followlist_id`=?") || strings.Contains(joined, "cnt_follows") || strings.Contains(joined, "user_fans") {

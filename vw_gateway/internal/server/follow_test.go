@@ -109,7 +109,7 @@ func TestFollowHTTPOffline(t *testing.T) {
 	logger := log.NewStdLogger(io.Discard)
 	repo := &followHTTPRepo{}
 	svc := user.NewFollowService(logger, userbiz.NewFollowUsecase(repo, logger))
-	srv := NewHTTPServer(&conf.Server{Http: &conf.Server_HTTP{}}, &conf.JWT{Secret: secret, AccessTokenExpiration: 1}, nil, nil, nil, svc, cache, nil, nil, nil, nil, nil, logger)
+	srv := NewHTTPServer(&conf.Server{Http: &conf.Server_HTTP{}}, &conf.JWT{Secret: secret, AccessTokenExpiration: 1}, nil, nil, newActiveIdentityService(), svc, cache, nil, nil, nil, nil, nil, logger)
 	cases := []struct {
 		method, path, body, part string
 		target, list             int64

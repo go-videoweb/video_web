@@ -33,14 +33,20 @@ type FileRepo interface {
 
 // FileUsecase 负责头像读取和替换，不生成用户 ID。
 type FileUsecase struct {
-	log         *log.Helper // 文件清理失败等非致命错误的日志。
-	repo        FileRepo    // 用户及头像路径仓储。
-	resourceDir string      // 服务端资源根目录，不接受客户端指定。
+	log          *log.Helper      // 文件清理失败等非致命错误的日志。
+	repo         FileRepo         // 用户及头像路径仓储。
+	identityRepo UserIdentityRepo // 查询账号状态，由用例判断是否允许头像写入。
+	resourceDir  string           // 服务端资源根目录，不接受客户端指定。
 }
 
-// NewFileUsecase 装配头像仓储和本地资源目录。
-func NewFileUsecase(logger log.Logger, repo FileRepo) *FileUsecase {
-	return &FileUsecase{log: log.NewHelper(logger), repo: repo, resourceDir: resourcePath}
+// NewFileUsecase 装配头像、身份仓储和本地资源目录。
+func NewFileUsecase(logger log.Logger, repo FileRepo, identityRepo UserIdentityRepo) *FileUsecase {
+	return &FileUsecase{
+		log:          log.NewHelper(logger),
+		repo:         repo,
+		identityRepo: identityRepo,
+		resourceDir:  resourcePath,
+	}
 }
 
 // GetAvatar 按用户 ID 读取图片；空路径或文件丢失时回退默认头像，不存在的用户返回 404。
@@ -88,6 +94,17 @@ func (u *FileUsecase) UpdateAvatar(stream grpc.ClientStreamingServer[filev1.Upda
 		return errdef.WithMessage(errdef.ErrInvalidAvatarStream, "首帧必须为有效用户元信息")
 	}
 	ctx, userID := stream.Context(), metadata.UserId
+	// 与注销目录清理共用锁；所有写入及失败文件清理完成后才释放，避免重新创建已删目录。
+	lock := userFileLock(userID)
+	lock.RLock()
+	defer lock.RUnlock()
+	status, err := u.identityRepo.GetUserStatus(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if status != UserStatusActive {
+		return errdef.ErrUserAccountUnavailable
+	}
 	previous, err := u.repo.GetAvatarPath(ctx, userID)
 	if err != nil {
 		return err

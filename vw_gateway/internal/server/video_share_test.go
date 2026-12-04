@@ -72,7 +72,7 @@ func TestVideoShareHTTP(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			client.request, client.err = nil, tc.downstreamErr
 			svc := video.NewInteractService(videobiz.NewInteractUsecase(repo, &conf.Service{PublicSiteOrigin: tc.origin}), logger)
-			srv := NewHTTPServer(&conf.Server{Http: &conf.Server_HTTP{}}, &conf.JWT{Secret: secret}, nil, nil, nil, nil, cache, nil, nil, nil, svc, nil, logger)
+			srv := NewHTTPServer(&conf.Server{Http: &conf.Server_HTTP{}}, &conf.JWT{Secret: secret}, nil, nil, newActiveIdentityService(), nil, cache, nil, nil, nil, svc, nil, logger)
 			req := httptest.NewRequest(http.MethodGet, "/api/v1/video/interaction/9007199254740993/share?user_id=999&video_id=999", nil)
 			req.Host = "untrusted.example"
 			if tc.signed {

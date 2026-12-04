@@ -50,6 +50,16 @@ func (*loginRepo) Logout(context.Context, string) error {
 	panic("unexpected Logout call")
 }
 
+// CheckUserActive 确保登录接口测试不意外调用会话鉴权入口。
+func (*loginRepo) CheckUserActive(context.Context, int64) error {
+	panic("unexpected CheckUserActive call")
+}
+
+// DeleteAccount 确保扩展身份接口后，既有登录测试仍不会意外触发注销。
+func (*loginRepo) DeleteAccount(ctx context.Context, userID int64, password string) error {
+	panic("unexpected DeleteAccount call")
+}
+
 func newLoginUsecase(repo *loginRepo) (*userbiz.UserIdentityUsecase, *auth.JWTAuth, log.Logger) {
 	logger := log.NewStdLogger(io.Discard)
 	jwtAuth := &auth.JWTAuth{

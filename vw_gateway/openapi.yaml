@@ -6,6 +6,25 @@ info:
     title: ""
     version: 0.0.1
 paths:
+    /api/v1/user/account/delete:
+        post:
+            tags:
+                - Identity
+            description: 注销当前登录账号；目标身份只取鉴权上下文。
+            operationId: Identity_DeleteAccount
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/gateway.api.v1.user.id.DeleteAccountRequest'
+                required: true
+            responses:
+                "200":
+                    description: OK
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/gateway.api.v1.user.id.DeleteAccountResp'
     /api/v1/captcha/codeCaptcha:
         get:
             tags:
@@ -1240,6 +1259,22 @@ paths:
                                 $ref: '#/components/schemas/gateway.api.v1.video.interact.GetBarragesResp'
 components:
     schemas:
+        gateway.api.v1.user.id.DeleteAccountRequest:
+            type: object
+            properties:
+                password:
+                    type: string
+                    description: 再次确认当前密码，不允许客户端指定待注销用户 ID。
+        gateway.api.v1.user.id.DeleteAccountResp:
+            type: object
+            properties:
+                statusCode:
+                    type: integer
+                    description: 仅在关联数据、文件及用户记录全部删除后返回成功。
+                    format: int32
+                msg:
+                    type: string
+                    description: 注销执行结果；待重试或失败状态通过现有错误编码器返回。
         gateway.api.v1.user.captcha.GetCodeCaptchaResp:
             type: object
             properties:

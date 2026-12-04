@@ -33,7 +33,7 @@ func TestGetFavoriteInfoGRPC(t *testing.T) {
 	const id = int64(9007199254740993)
 	repo := &favoriteInfoRepo{row: &model.Favorite{FavoritesID: id, UserID: id + 1, IsPrivate: -1}}
 	logger := log.NewStdLogger(io.Discard)
-	svc := NewFavoritesService(biz.NewFavoritesUsecase(repo, nil, logger), logger)
+	svc := NewFavoritesService(biz.NewFavoritesUsecase(repo, nil, nil, nil, logger), logger)
 	listener := bufconn.Listen(1024 * 1024)
 	server := grpc.NewServer()
 	favorv1.RegisterFavoriteServer(server, svc)
@@ -85,7 +85,7 @@ func TestGetFavoriteInfo(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := &favoriteInfoRepo{row: tc.row, err: tc.err}
 			logger := log.NewStdLogger(io.Discard)
-			svc := NewFavoritesService(biz.NewFavoritesUsecase(repo, nil, logger), logger)
+			svc := NewFavoritesService(biz.NewFavoritesUsecase(repo, nil, nil, nil, logger), logger)
 			resp, err := svc.GetFavoriteInfo(context.Background(), &favorv1.GetFavoriteInfoReq{FavoriteId: tc.id})
 			if tc.code != 0 {
 				if err == nil || resp != nil || kerrors.FromError(err).Code != tc.code {

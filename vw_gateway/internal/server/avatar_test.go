@@ -63,6 +63,11 @@ func (r *avatarRegisterRepo) Register(context.Context, *userbiz.RegisterInfo) (i
 	return 9007199254740993, false, nil
 }
 
+// CheckUserActive 模拟新注册账号处于正常状态。
+func (r *avatarRegisterRepo) CheckUserActive(context.Context, int64) error {
+	return nil
+}
+
 // CacheAccessToken 使注册结果立即成为有效会话，失败时不伪造缓存成功。
 func (r *avatarRegisterRepo) CacheAccessToken(_ context.Context, _, token string, _ time.Duration) error {
 	if r.failCache {

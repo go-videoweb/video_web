@@ -59,7 +59,7 @@ func TestJwtAuthRequiredPolicy(t *testing.T) {
 				ctx = transport.NewServerContext(ctx, optionalTransport{headers: optionalHeader{AccessTokenHeader: "Bearer " + tc.access, RefreshTokenHeader: "Bearer " + tc.refresh}})
 			}
 			calls := 0
-			resp, err := JwtAuth(secret, time.Hour, cache, nil)(func(ctx context.Context, req interface{}) (interface{}, error) {
+			resp, err := JwtAuth(secret, time.Hour, cache, nil, allowActiveAccount)(func(ctx context.Context, req interface{}) (interface{}, error) {
 				calls++
 				if ctx.Value("user_id") != int64(7) {
 					t.Fatalf("incorrect identity: %v", ctx.Value("user_id"))
@@ -126,7 +126,7 @@ func TestJwtAuthInvalidClaimsAndBusinessErrors(t *testing.T) {
 				cache := &optionalCache{value: access}
 				ctx := transport.NewServerContext(context.Background(), optionalTransport{headers: optionalHeader{AccessTokenHeader: "Bearer " + access, RefreshTokenHeader: "Bearer " + refresh}})
 				calls := 0
-				_, err = JwtAuth(secret, time.Hour, cache, func(context.Context, string) bool { return anonymous })(func(ctx context.Context, req interface{}) (interface{}, error) {
+				_, err = JwtAuth(secret, time.Hour, cache, func(context.Context, string) bool { return anonymous }, allowActiveAccount)(func(ctx context.Context, req interface{}) (interface{}, error) {
 					calls++
 					if ctx.Value("user_id") != int64(0) {
 						t.Fatal("invalid credentials supplied an identity")

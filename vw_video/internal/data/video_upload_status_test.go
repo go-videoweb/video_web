@@ -4,10 +4,13 @@ import (
 	"context"
 	"database/sql/driver"
 	"errors"
+	"google.golang.org/grpc"
+	"google.golang.org/protobuf/types/known/emptypb"
 	"io"
 	"strings"
 	"testing"
 	"time"
+	idv1 "vw_user/api/v1/identity"
 
 	"github.com/go-kratos/kratos/v2/log"
 	drivermysql "github.com/go-sql-driver/mysql"
@@ -40,7 +43,7 @@ func TestUploadVideoInfoWithUploadStatus(t *testing.T) {
 			if scenario == "提交失败" {
 				state.commitErr = fault
 			}
-			uc := biz.NewVideoInfoUsecase(&videoInfoRepo{}, d, log.NewStdLogger(io.Discard))
+			uc := biz.NewVideoInfoUsecase(&videoInfoRepo{data: &Data{identityClient: &uploadActiveIdentityClient{}}}, d, log.NewStdLogger(io.Discard))
 			videoID, err := uc.UploadVideoInfo(context.Background(), &videoinfov1.VideoMetaInfo{PublisherId: 7, Title: "投稿"})
 			if state.begins != 1 {
 				t.Fatalf("两个 INSERT 必须共用一个事务: begins=%d", state.begins)
@@ -115,7 +118,7 @@ func TestDuplicateUploadReturnsOriginalID(t *testing.T) {
 				t.Fatal(err)
 			}
 			ctx := utilCtx.WithValue(context.Background(), transactionKey{}, &query.QueryTx{Query: query.Use(d.mysql)})
-			uc := biz.NewVideoInfoUsecase(&videoInfoRepo{}, d, log.NewStdLogger(io.Discard))
+			uc := biz.NewVideoInfoUsecase(&videoInfoRepo{data: &Data{identityClient: &uploadActiveIdentityClient{}}}, d, log.NewStdLogger(io.Discard))
 			id, err := uc.UploadVideoInfo(ctx, &videoinfov1.VideoMetaInfo{PublisherId: 7, Title: "同名投稿"})
 			if matching && (err != nil || id != 42) {
 				t.Fatalf("同名投稿应返回原 ID：id=%d err=%v", id, err)
@@ -157,4 +160,12 @@ func TestUpdateVideoUploadStatus(t *testing.T) {
 			t.Fatalf("状态更新参数错误：%v", step.args)
 		}
 	}
+}
+
+// uploadActiveIdentityClient 为已有投稿 SQL 回归提供正常账号，不连接用户服务。
+type uploadActiveIdentityClient struct{ idv1.IdentityClient }
+
+// CheckUserActive 模拟账号正常，保留原 SQL 测试只关注投稿事务的边界。
+func (*uploadActiveIdentityClient) CheckUserActive(context.Context, *idv1.CheckUserActiveReq, ...grpc.CallOption) (*emptypb.Empty, error) {
+	return &emptypb.Empty{}, nil
 }

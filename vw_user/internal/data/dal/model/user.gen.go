@@ -21,7 +21,7 @@ type User struct {
 	UserID        int64                  `gorm:"column:user_id;type:bigint;primaryKey;autoIncrement:true" json:"user_id"`
 	Username      string                 `gorm:"column:username;type:varchar(40);not null;index:idx_user_name,priority:1" json:"username"`
 	Password      string                 `gorm:"column:password;type:varchar(72);not null" json:"password"`
-	Email         string                 `gorm:"column:email;type:varchar(100);not null" json:"email"`
+	Email         string                 `gorm:"column:email;type:varchar(100);not null;uniqueIndex:idx_unique_email,priority:1" json:"email"`
 	Signature     string                 `gorm:"column:signature;type:varchar(25)" json:"signature"`
 	Shells        int64                  `gorm:"column:shells;type:int unsigned;not null;default:1000" json:"shells"`
 	IsAdmin       bool                   `gorm:"column:is_admin;type:tinyint(1);not null" json:"is_admin"`
@@ -33,6 +33,7 @@ type User struct {
 	Version       optimisticlock.Version `gorm:"column:version;type:int unsigned;not null;default:1" json:"version"`
 	Gender        int                    `gorm:"column:gender;type:int;not null;default:3" json:"gender"`
 	Birthday      time.Time              `gorm:"column:birthday;type:date;not null;default:2001-01-01" json:"birthday"`
+	Status        int64                  `gorm:"column:status;type:tinyint(1);comment:用户状态,  0 表示正在使用, 1 表示注销中" json:"status"` // 用户状态,  0 表示正在使用, 1 表示注销中
 }
 
 // TableName User's table name

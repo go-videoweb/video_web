@@ -3,14 +3,15 @@ package biz
 import (
 	"context"
 	"errors"
-	kerrors "github.com/go-kratos/kratos/v2/errors"
-	"gorm.io/gorm"
 	"reflect"
 	"sort"
 	"strings"
 	"testing"
 	"vw_user/internal/data/dal/model"
 	"vw_user/internal/pkg/ecode/errdef"
+
+	kerrors "github.com/go-kratos/kratos/v2/errors"
+	"gorm.io/gorm"
 )
 
 type followTestKey struct{}
@@ -190,13 +191,13 @@ func (r *memoryFollowRepo) CreateFollowPair(ctx context.Context, row *model.User
 }
 
 // DeleteFollowPairs 同时移除对应的双向关系。
-func (r *memoryFollowRepo) DeleteFollowPairs(ctx context.Context, _ int64, ids []int64) error {
+func (r *memoryFollowRepo) DeleteFollowPairs(ctx context.Context, rows []*model.UserFollow) error {
 	if err := r.checkWrite(ctx, "delete-pairs"); err != nil {
 		return err
 	}
-	for _, id := range ids {
-		delete(r.follows, id)
-		delete(r.fans, id)
+	for _, row := range rows {
+		delete(r.follows, row.FollowUserID)
+		delete(r.fans, row.FollowUserID)
 	}
 	return nil
 }
@@ -227,7 +228,7 @@ func (r *memoryFollowRepo) MoveFollowee(ctx context.Context, _, target, list int
 }
 
 // ChangeFollowCount 模拟精确计数和下溢保护。
-func (r *memoryFollowRepo) ChangeFollowCount(ctx context.Context, _, delta int64) error {
+func (r *memoryFollowRepo) UpdateFollowCount(ctx context.Context, _, delta int64) error {
 	if err := r.checkWrite(ctx, "count"); err != nil {
 		return err
 	}

@@ -38,10 +38,14 @@ type LoginResponse struct {
 }
 
 type UserIdentityRepo interface {
+	// CheckUserActive 通过用户服务确认账号存在且处于正常状态。
+	CheckUserActive(ctx context.Context, userID int64) error
 	CacheAccessToken(ctx context.Context, userId, accessToken string, expireTime time.Duration) error
 	Register(ctx context.Context, registerInfo *RegisterInfo) (userID int64, isAdmin bool, err error)
 	Login(ctx context.Context, username, password string) (*LoginResponse, error)
 	Logout(ctx context.Context, userId string) error
+	// DeleteAccount 转发可信身份和当前密码，不在网关组合清理步骤。
+	DeleteAccount(ctx context.Context, userID int64, password string) error
 }
 
 type UserIdentityUsecase struct {
@@ -56,6 +60,11 @@ func NewUserIdentityUsecase(repo UserIdentityRepo, jwt *auth.JWTAuth, logger log
 		jwt:          jwt,
 		logger:       log.NewHelper(logger),
 	}
+}
+
+// DeleteAccount 单次请求用户服务的完整注销用例，不预读状态或创建分布式事务。
+func (uc *UserIdentityUsecase) DeleteAccount(ctx context.Context, userID int64, password string) error {
+	return uc.identityRepo.DeleteAccount(ctx, userID, password)
 }
 
 // Register 在创建用户后签发并缓存登录态，使注册返回的双 token 可立即用于头像更新。
@@ -100,4 +109,9 @@ func (uc *UserIdentityUsecase) Login(ctx context.Context, username, password str
 
 func (uc *UserIdentityUsecase) Logout(ctx context.Context, userId string) error {
 	return uc.identityRepo.Logout(ctx, userId)
+}
+
+// CheckUserActive 将会话对应的账号状态校验交给用户服务，不在网关读取业务数据库。
+func (uc *UserIdentityUsecase) CheckUserActive(ctx context.Context, userID int64) error {
+	return uc.identityRepo.CheckUserActive(ctx, userID)
 }
