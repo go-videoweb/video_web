@@ -1,0 +1,45 @@
+data:
+  mysql:
+    log_level: 4  # 1: silent, 2: error, 3: warn, 4: info, 5: debug
+    host: 127.0.0.1
+    port: '3306'
+    user: root
+    password: <YOUR_PASSWORD>
+    database: videoweb
+    max_idle: 10
+    max_open: 100
+  redis:
+    host: 127.0.0.1
+    port: '6379'
+    db: 1
+    password: <YOUR_PASSWORD>
+    dial_timeout: 1s
+    read_timeout: 1s
+    write_timeout: 1s
+  mongo:
+    host: 127.0.0.1
+    port: '27017'
+    db: vw_user
+    password: <YOUR_PASSWORD>
+    max_open_conns: 100
+    conn_timeout: 1s
+registry:
+  consul:
+    address: 127.0.0.1:8500
+    scheme: http
+
+rabbit:
+  host: 127.0.0.1
+  port: 5672
+  username: <YOUR_RABBITMQ_USERNAME>
+  password: <YOUR_RABBITMQ_PASSWORD>
+  vhost: video_web
+
+trace:
+  endpoint: http://127.0.0.1:14268/api/traces
+
+service:
+  user:
+    endpoint: discovery:///videoweb.user.service
+  video:
+    endpoint: discovery:///videoweb.video.service
