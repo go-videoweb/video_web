@@ -1,90 +1,94 @@
 package main
 
 import (
-	"async_service/internal/conf"
+	"context"
 	"flag"
-	"github.com/go-kratos/kratos/v2/registry"
-	"github.com/go-videoweb/vw_sharelib/utils/monitor"
+	"fmt"
 	"os"
+	"time"
+
+	"async_service/internal/conf"
+	"async_service/server"
+	"util/monitor"
 
 	"github.com/go-kratos/kratos/v2"
 	"github.com/go-kratos/kratos/v2/config"
 	"github.com/go-kratos/kratos/v2/config/file"
 	"github.com/go-kratos/kratos/v2/log"
 	"github.com/go-kratos/kratos/v2/middleware/tracing"
-	"github.com/go-kratos/kratos/v2/transport/grpc"
+	"go.opentelemetry.io/otel"
+	tracesdk "go.opentelemetry.io/otel/sdk/trace"
 	_ "go.uber.org/automaxprocs"
 )
 
-// go build -ldflags "-X main.Version=x.y.z"
 var (
-	// Name is the name of the compiled software.
-	Name string = "videoweb.async.service"
-	// Version is the version of the compiled software.
-	Version string = "videoweb.async.service.v1"
-	// flagconf is the config flag.
-	flagconf string
-
-	id = "vw_user"
+	Name     = "videoweb.async.service" // 后台服务名，不沿用用户服务身份。
+	Version  = "v1"                     // 构建时可通过 -ldflags 注入版本。
+	flagconf string                     // 配置文件或配置目录路径。
 )
 
-func init() {
-	flag.StringVar(&flagconf, "conf", "../../configs", "config path, eg: -conf config.yaml")
-}
+// init 注册启动参数，默认从模块目录下的 configs 读取配置。
+func init() { flag.StringVar(&flagconf, "conf", "./configs", "配置文件或配置目录") }
 
-func newApp(logger log.Logger, gs *grpc.Server, consulRegistrar registry.Registrar) *kratos.App {
+// newApp 使用 Kratos 管理后台连接，不开放空 RPC 端口或注册空服务实例。
+func newApp(logger log.Logger, worker *server.RabbitMQServer) *kratos.App {
 	return kratos.New(
-		kratos.ID(id),
 		kratos.Name(Name),
 		kratos.Version(Version),
-		kratos.Metadata(map[string]string{}),
 		kratos.Logger(logger),
-		kratos.Server(
-			gs,
-		),
-		kratos.Registrar(consulRegistrar),
+		kratos.StopTimeout(30*time.Second),
+		kratos.Server(worker),
 	)
 }
 
+// main 启动后台服务，配置或连接错误使进程以失败状态退出。
 func main() {
 	flag.Parse()
 	logger := log.With(log.NewStdLogger(os.Stdout),
-		"ts", log.DefaultTimestamp,
-		"caller", log.DefaultCaller,
-		"service.id", id,
-		"service.name", Name,
-		"service.version", Version,
-		"trace.id", tracing.TraceID(),
-		"span.id", tracing.SpanID(),
+		"ts", log.DefaultTimestamp, "caller", log.DefaultCaller,
+		"service.name", Name, "service.version", Version,
+		"trace.id", tracing.TraceID(), "span.id", tracing.SpanID(),
 	)
-	c := config.New(
-		config.WithSource(
-			file.NewSource(flagconf),
-		),
-	)
-	defer c.Close()
-
-	if err := c.Load(); err != nil {
-		panic(err)
+	if err := run(logger); err != nil {
+		log.NewHelper(logger).Error(err)
+		os.Exit(1)
 	}
+}
 
+// run 读取配置并装配应用，正常退出和启动失败均释放配置源及追踪资源。
+func run(logger log.Logger) error {
+	c := config.New(config.WithSource(file.NewSource(flagconf)))
+	defer c.Close()
+	if err := c.Load(); err != nil {
+		return fmt.Errorf("加载异步服务配置失败: %w", err)
+	}
 	var bc conf.Bootstrap
 	if err := c.Scan(&bc); err != nil {
-		panic(err)
+		return fmt.Errorf("解析异步服务配置失败: %w", err)
 	}
-
-	if err := monitor.SetTracerProvider(bc.Trace.Endpoint, Name); err != nil {
-		panic(err)
+	if endpoint := bc.GetTrace().GetEndpoint(); endpoint != "" {
+		if err := monitor.SetTracerProvider(endpoint, Name); err != nil {
+			return fmt.Errorf("初始化追踪失败: %w", err)
+		}
+		defer shutdownTracing(logger)
 	}
-
-	app, cleanup, err := wireApp(bc.Data, bc.Registry, logger)
+	app, cleanup, err := wireApp(&bc, logger)
 	if err != nil {
-		panic(err)
+		return err
 	}
 	defer cleanup()
+	return app.Run()
+}
 
-	// start and wait for stop signal
-	if err := app.Run(); err != nil {
-		panic(err)
+// shutdownTracing 在有限时间内释放本进程创建的追踪导出器。
+func shutdownTracing(logger log.Logger) {
+	provider, ok := otel.GetTracerProvider().(*tracesdk.TracerProvider)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := provider.Shutdown(ctx); err != nil {
+		log.NewHelper(logger).Error("关闭追踪导出器失败")
 	}
 }

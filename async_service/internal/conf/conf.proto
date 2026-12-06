@@ -1,7 +1,7 @@
 syntax = "proto3";
 package kratos.api;
 
-option go_package = "video_web/internal/conf;conf";
+option go_package = "async_service/internal/conf;conf";
 
 import "google/protobuf/duration.proto";
 
@@ -60,6 +60,8 @@ message Registry {
     message Consul {
         string address = 1;
         string scheme  = 2;
+        // Consul HTTP 请求超时；未配置时为 5 秒。
+        google.protobuf.Duration timeout = 3;
     }
     Consul consul = 1;
 }
@@ -74,4 +76,6 @@ message Rabbit {
     string username = 3;
     string password = 4;
     string vhost    = 5;
+    // TCP 连接和 AMQP 握手的总超时；未配置时为 10 秒。
+    google.protobuf.Duration dial_timeout = 6;
 }

@@ -1,23 +1,19 @@
 //go:build wireinject
 // +build wireinject
 
-// The build tag makes sure the stub is not built in the final build.
-
 package main
 
 import (
-	"vw_user/internal/biz"
-	"vw_user/internal/conf"
-	"vw_user/internal/data"
-	"vw_user/internal/server"
-	"vw_user/internal/service"
+	"async_service/internal/conf"
+	"async_service/internal/data"
+	"async_service/server"
 
 	"github.com/go-kratos/kratos/v2"
 	"github.com/go-kratos/kratos/v2/log"
 	"github.com/google/wire"
 )
 
-// wireApp init kratos application.
-func wireApp(*conf.Server, *conf.Data, *conf.Registry, log.Logger) (*kratos.App, func(), error) {
-	panic(wire.Build(server.ProviderSet, data.ProviderSet, biz.ProviderSet, service.ProviderSet, newApp))
+// wireApp 仅装配异步服务自身的连接管理及后台生命周期。
+func wireApp(c *conf.Bootstrap, logger log.Logger) (*kratos.App, func(), error) {
+	panic(wire.Build(data.ProviderSet, server.ProviderSet, newApp))
 }

@@ -7,13 +7,11 @@
 package main
 
 import (
+	"async_service/internal/conf"
+	"async_service/internal/data"
+	"async_service/server"
 	"github.com/go-kratos/kratos/v2"
 	"github.com/go-kratos/kratos/v2/log"
-	"vw_user/internal/biz"
-	"vw_user/internal/conf"
-	"vw_user/internal/data"
-	"vw_user/internal/server"
-	"vw_user/internal/service"
 )
 
 import (
@@ -22,38 +20,14 @@ import (
 
 // Injectors from wire.go:
 
-// wireApp init kratos application.
-func wireApp(confServer *conf.Server, confData *conf.Data, registry *conf.Registry, logger log.Logger) (*kratos.App, func(), error) {
-	db := data.NewMySQL(confData)
-	clusterClient := data.NewRedisClusterClient(confData)
-	client := data.NewMongo(confData)
-	dataData, cleanup, err := data.NewData(db, clusterClient, client, logger)
+// wireApp 仅装配异步服务自身的连接管理及后台生命周期。
+func wireApp(c *conf.Bootstrap, logger log.Logger) (*kratos.App, func(), error) {
+	dataData, err := data.NewData(c)
 	if err != nil {
 		return nil, nil, err
 	}
-	userIdentityRepo := data.NewUserRepo(dataData, logger)
-	userInfoRepo := data.NewUserInfoRepo(dataData, logger)
-	captchaRepo := data.NewCaptRepo(dataData, logger)
-	userIdentityUsecase := biz.NewUserIdentityUsecase(userIdentityRepo, userInfoRepo, captchaRepo, logger)
-	userIdentityService := service.NewUserIdentityService(userIdentityUsecase, logger)
-	userInfoUsecase := biz.NewUserInfoUsecase(userInfoRepo, captchaRepo, logger)
-	userInfoService := service.NewUserInfoService(userInfoUsecase, logger)
-	captchaUsecase := biz.NewCaptchaUsecase(logger, captchaRepo)
-	captchaService := service.NewCaptchaService(logger, captchaUsecase)
-	fileRepo := data.NewFileRepo(dataData, logger)
-	fileUsecase := biz.NewFileUsecase(logger, fileRepo)
-	fileService := service.NewFileService(logger, fileUsecase)
-	followRepo := data.NewFollowRepo(dataData, logger)
-	transaction := data.NewTransaction(dataData)
-	followUsecase := biz.NewFollowUseCase(followRepo, userInfoRepo, transaction, logger)
-	followService := service.NewFollowService(followUsecase, logger)
-	favoritesRepo := data.NewFavoritesRepo(dataData, logger)
-	favoritesUsecase := biz.NewFavoritesUsecase(favoritesRepo, transaction, logger)
-	favoritesService := service.NewFavoritesService(favoritesUsecase, logger)
-	grpcServer := server.NewGRPCServer(confServer, userIdentityService, userInfoService, captchaService, fileService, followService, favoritesService, logger)
-	registrar := server.NewRegistrar(registry)
-	app := newApp(logger, grpcServer, registrar)
+	rabbitMQ := server.NewRabbitMQServer(dataData, logger)
+	app := newApp(logger, rabbitMQ)
 	return app, func() {
-		cleanup()
 	}, nil
 }
