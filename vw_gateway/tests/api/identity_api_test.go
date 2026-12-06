@@ -30,21 +30,32 @@ func TestIdentityLogin(t *testing.T) {
 	runBusinessCase(t, identitySuite(t).RunLogin)
 }
 
-// TestIdentityRegister 对远程网关验证 U02，成功注册必须显式提供一次性邮件夹具。
-func TestIdentityRegister(t *testing.T) {
+// registrationSuite 按用途隔离一次性夹具，避免注册与注销测试重复消费同一验证码。
+func registrationSuite(t *testing.T, prefix string) identity.Suite {
+	t.Helper()
 	suite := identitySuite(t)
-	enabled, err := identity.ValidateRegistrationFlag(os.Getenv("API_TEST_REGISTER"))
+	enabled, err := identity.ValidateRegistrationFlag(os.Getenv(prefix))
 	if err != nil {
 		t.Fatal(err)
 	}
 	suite.Registration = identity.Registration{
 		Enabled:  enabled,
-		Username: os.Getenv("API_TEST_REGISTER_USERNAME"),
-		Email:    os.Getenv("API_TEST_REGISTER_EMAIL"),
-		Password: os.Getenv("API_TEST_REGISTER_PASSWORD"),
-		Code:     os.Getenv("API_TEST_REGISTER_CODE"),
+		Username: os.Getenv(prefix + "_USERNAME"),
+		Email:    os.Getenv(prefix + "_EMAIL"),
+		Password: os.Getenv(prefix + "_PASSWORD"),
+		Code:     os.Getenv(prefix + "_CODE"),
 	}
-	runBusinessCase(t, suite.RunRegister)
+	return suite
+}
+
+// TestIdentityRegister 创建用户后通过注销后处理清理账号。
+func TestIdentityRegister(t *testing.T) {
+	runBusinessCase(t, registrationSuite(t, "API_TEST_REGISTER").RunRegister)
+}
+
+// TestIdentityDeleteAccount 使用一次性新账号验证注销，不删除长期登录账号。
+func TestIdentityDeleteAccount(t *testing.T) {
+	runBusinessCase(t, registrationSuite(t, "API_TEST_DELETE_ACCOUNT").RunDeleteAccount)
 }
 
 // TestIdentityLogout 对远程网关验证 U03，仅注销本测试账号的会话。

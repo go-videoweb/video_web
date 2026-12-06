@@ -29,7 +29,7 @@ const (
 	invalidEmailCode = 4114
 )
 
-// Registration 描述一次性注册夹具；代码不自动发信，也不删除注册账号。
+// Registration 描述一次性注册夹具；不自动发信，创建账号后必须通过注销接口清理。
 // Enabled 只控制成功注册场景，负向校验始终执行；启用后须提供未注册用户名、邮箱及 register 用途验证码。
 type Registration struct {
 	Enabled  bool
@@ -265,17 +265,16 @@ func (s Suite) RunRegister(t *testing.T) {
 		if fixture.Username == "" || fixture.Email == "" || fixture.Password == "" || fixture.Code == "" || fixture.Username == s.Username {
 			t.Fatal("注册夹具不完整或复用了登录账号")
 		}
-		body := registerBody(fixture.Username, fixture.Email, fixture.Password, fixture.Code)
-		response := s.request(t, s.Client.WithTokens("", ""), http.MethodPost, "/api/v1/user/register", body, "Register")
+		account, response := s.registerAccount(t, fixture, "Register")
 		if apiErr, err := response.BusinessError(); err == nil && apiErr != nil && apiErr.Code == ecode.RegistrationSessionFailed {
-			t.Fatal("账号可能已创建但会话失败（user_created），请核对注册账号，不重试注册")
+			t.Fatal("账号已创建但会话失败；后处理将尝试登录并注销账号，不重试注册")
 		}
 		value := readSession(t, response)
-		t.Logf("本轮注册用户 ID=%s；没有删除接口，需按隔离环境策略回收", value.UserID)
-		t.Cleanup(func() { s.logout(t, value.UserID, false) })
+		account.value = value
 		s.checkSession(t, value, 0)
 		// 重新注册同一资料应优先识别已占用邮箱，不消耗已使用验证码再次创建。
-		duplicate := s.request(t, s.Client.WithTokens("", ""), http.MethodPost, "/api/v1/user/register", body, "Register")
+		duplicate := s.request(t, s.Client.WithTokens("", ""), http.MethodPost, "/api/v1/user/register",
+			registerBody(fixture.Username, fixture.Email, fixture.Password, fixture.Code), "Register")
 		helpers.AssertAPIError(t, duplicate, 4102, "EMAIL_IN_USE")
 	})
 }
@@ -288,6 +287,6 @@ func ValidateRegistrationFlag(value string) (bool, error) {
 	case "1":
 		return true, nil
 	default:
-		return false, fmt.Errorf("API_TEST_REGISTER 只能为 0 或 1")
+		return false, fmt.Errorf("一次性账号测试开关只能为 0 或 1")
 	}
 }
