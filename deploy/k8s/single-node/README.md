@@ -16,7 +16,7 @@
 | `consul.yaml` | 1 | infrastructure，服务发现，未配置 ACL/TLS |
 | `dtm.yaml` | 1 | infrastructure，BoltDB 事务协调 |
 | `jaeger.yaml` | 1 | infrastructure，内存追踪数据 |
-| `rabbitmq.yaml` | 1 | infrastructure，消息队列及管理界面 |
+| `rabbitmq.yaml` | 1 | videoweb，RabbitMQ 4.4.1、配置及管理界面 |
 | `elasticsearch.yaml` | 1 | infrastructure，ES 认证及 TLS |
 | `kibana.yaml` | 1 | infrastructure，ES 管理界面 |
 | `vw-user.yaml`、`vw-video.yaml`、`vw-gateway.yaml` | 各 1 | videoweb，业务服务 |
@@ -34,7 +34,9 @@ MongoDB 保留单成员 rs0 和 keyfile 认证，因为现有事务需要副本�
 
 数据卷上限：MySQL/MongoDB/ES 各 10 GiB，Redis/Consul/DTM 各 1 GiB，RabbitMQ 2 GiB；网关 resources 5 GiB、用户 resources 2 GiB、视频 resources 20 GiB，各业务 tmp 1 GiB。默认磁盘介质，不使用 `medium: Memory`。sizeLimit 不预留磁盘，也不是调度器的 ephemeral-storage requests；节点磁盘压力仍可能触发驱逐，需监控实际 kubelet 数据目录所在文件系统的余量。
 
-常驻容器 requests 合计 CPU 1450m、内存 3136 MiB，memory limits 合计 7808 MiB，不含初始化 Job、系统组件及其他项目。所有工作负载仍调度到 `workload=heavy` 工作节点，无需把全部服务放到同一个物理节点。单节点减少了副本开销，但不提供高可用，也不保证消除网络或磁盘超时。
+常驻容器 requests 合计 CPU 1850m、内存 3904 MiB，memory limits 合计 9344 MiB，不含初始化 Job、系统组件及其他项目。所有工作负载仍调度到 `workload=heavy` 工作节点，无需把全部服务放到同一个物理节点。单节点减少了副本开销，但不提供高可用，也不保证消除网络或磁盘超时。
+
+RabbitMQ 现使用 `rabbitmq:4.4.1-management`，使用 `videoweb` 命名空间，保留 `rabbitmq-auth` Secret 名称、`videoweb` 账号与 `video_web` vhost。其配置、连接参数和检查命令见[父目录 RabbitMQ 说明](../README.md#rabbitmq-单节点配置)。本目录继续使用 2 GiB `emptyDir`，没有引入 PVC 或集群；账号数据、队列和消息会随 Pod 重建丢失。新增的 `rabbitmq-config` 与工作负载位于同一清单，已被现有 Kustomize 引用。
 
 ## 切换旧环境
 
@@ -54,7 +56,7 @@ MongoDB 保留单成员 rs0 和 keyfile 认证，因为现有事务需要副本�
 - 从 `config/*.example.yaml` 准备 `local/vw_user.yaml`、`local/vw_video.yaml`、`local/vw_gateway.yaml`，替换全部 CHANGE_ME，填写最终 JWT、SMTP 与数据库密码。
 - 准备 `local/tls.key`、`local/tls.crt`、`local/ca.crt`，不要提交私钥。
 
-配置中的基础设施地址均为 `*.infrastructure.svc.cluster.local`。MySQL 应用密码仅用字母、数字、下划线或连字符；MongoDB 密码推荐独立随机十六进制字符串，用户服务 mongo.host 内的密码和视频服务 username/password 必须与 mongodb-auth 一致。Kratos 不会对 YAML 做环境变量替换。
+现有应用配置中的基础设施地址使用 `*.infrastructure.svc.cluster.local`；后续 RabbitMQ 客户端使用 `rabbitmq.videoweb.svc.cluster.local`。MySQL 应用密码仅用字母、数字、下划线或连字符；MongoDB 密码推荐独立随机十六进制字符串，用户服务 mongo.host 内的密码和视频服务 username/password 必须与 mongodb-auth 一致。Kratos 不会对 YAML 做环境变量替换。
 
 MongoDB keyfile 使用 `openssl rand -base64 756` 的完整输出，不是登录密码。ES 证书由同一 CA 签发，使用未加密私钥，支持服务端及节点间 TLS；SAN 包含 localhost、elasticsearch、elasticsearch.infrastructure.svc、elasticsearch.infrastructure.svc.cluster.local 和 elasticsearch-0.elasticsearch-headless.infrastructure.svc.cluster.local。不关闭证书校验；更详细的凭据约束见父目录说明。
 
@@ -147,6 +149,8 @@ python deploy/k8s/single-node/test_manifests.py
 脚本需要 Python、kubectl 和 PyYAML；优先读取本目录 `.tools/`，也可复用父目录 `.tools/` 中已安装的 PyYAML/jsonschema。依赖安装方法见父目录。可选增加 `--schema deploy/k8s/.tools/kubernetes-1.35-openapi.json` 和 `--shell /path/to/bash`，只执行 OpenAPI 校验和 bash -n，不访问集群或运行脚本内容。
 
 2026-10-19 离线验证覆盖 16 个清单、39 个资源、14 个工作负载、3 份配置、15 段 shell；包括 Kustomize、官方 v1.35 OpenAPI、shell 语法和 10 项存储/单节点约束测试。原方案仍单独通过 18 个清单、41 个资源的离线检查。没有验证真实 API 准入、单节点 Redis 实际运行、数据恢复、镜像构建、证书、节点磁盘和完整业务联调。
+
+2026-12-06 RabbitMQ 整合后重新通过 Kustomize、引用及配置检查和官方 v1.35 OpenAPI 结构校验：16 个清单、40 个资源、14 个工作负载、3 份应用配置；10 项现有存储/单节点回归通过。RabbitMQ 及其 Secret 已统一为 `videoweb`，仍无持久卷或集群。内嵌 shell 未修改，本轮未重复完成 `bash -n`，没有连接集群或部署服务。
 
 ## 参考
 

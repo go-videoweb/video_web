@@ -116,10 +116,14 @@ def main():
     config_maps = {doc["metadata"]["name"] for doc in documents if doc["kind"] == "ConfigMap"}
     workloads = [doc for doc in documents if doc["kind"] in ("Deployment", "StatefulSet", "Job")]
     scripts = []
+    # RabbitMQ 与业务服务共用 videoweb；其他中间件仍在 infrastructure。
+    videoweb_names = {
+        "videoweb-internal", "rabbitmq", "rabbitmq-headless", "rabbitmq-config",
+    }
     for doc in documents:
         name = doc["metadata"]["name"]
         if doc["kind"] != "Namespace":
-            expected = "videoweb" if name.startswith("vw-") or name == "videoweb-internal" else "infrastructure"
+            expected = "videoweb" if name.startswith("vw-") or name in videoweb_names else "infrastructure"
             require(doc["metadata"].get("namespace") == expected, f"Namespace: {name}")
         if doc["kind"] == "ConfigMap":
             scripts.extend(value for key, value in doc["data"].items() if key.endswith(".sh"))

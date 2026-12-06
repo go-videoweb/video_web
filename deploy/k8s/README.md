@@ -4,7 +4,7 @@
 
 两套方案使用相同命名空间和服务名，不能同时应用；切换前先备份并按单节点文档处理旧 StatefulSet 和初始化 Job，不要递归应用整个目录。
 
-本目录按服务拆分 Kubernetes 清单，面向 `../k3s-cluster-info.md` 描述的三节点 k3s 集群。基础设施放在 `infrastructure`，业务服务放在 `videoweb`。它是资源受限的开发部署基线，不是生产高可用方案；未执行集群部署、镜像构建、数据迁移或业务联调。
+本目录按服务拆分 Kubernetes 清单，面向 `../k3s-cluster-info.md` 描述的三节点 k3s 集群。基础设施主要放在 `infrastructure`，业务服务及 RabbitMQ 放在 `videoweb`。它是资源受限的开发部署基线，不是生产高可用方案；未执行集群部署、镜像构建、数据迁移或业务联调。
 
 以下命令均从 `video_web_backend/` 执行。先逐节完成准备，再选择应用文件，不要直接整目录递归 apply。
 
@@ -22,7 +22,7 @@
 | `consul.yaml` | `infrastructure` | 单实例服务发现，开发模式未配置 ACL/TLS |
 | `dtm.yaml` | `infrastructure` | 单实例 DTM、持久化 BoltDB |
 | `jaeger.yaml` | `infrastructure` | 内存追踪存储，重启丢失追踪数据 |
-| `rabbitmq.yaml` | `infrastructure` | 单实例 RabbitMQ、管理界面和持久卷 |
+| `rabbitmq.yaml` | `videoweb` | 单实例 RabbitMQ 4.4.1、配置、管理界面和持久卷 |
 | `elasticsearch.yaml` | `infrastructure` | 单节点 ES 8.17.0、认证和 TLS |
 | `kibana.yaml` | `infrastructure` | Kibana 8.17.0 |
 | `vw-user.yaml` | `videoweb` | 用户服务、gRPC 9001 |
@@ -44,7 +44,7 @@
 
 所有工作负载使用 `nodeSelector: workload=heavy`，对应快照中的 `home-worker` 和 `k3s-worker-02`；不在资源较紧张的 `zey-tencentcloud01` 控制节点上运行业务，也不修改节点标签或污点。Redis 使用软反亲和分散 Pod，但两个物理节点不能提供三个独立故障域，不保证任一工作节点离线后集群仍可写。
 
-常驻容器合计 requests 为 CPU 1700m、内存 3776 MiB，memory limits 合计 9088 MiB；不包含初始化 Job、Longhorn、系统组件和集群已有业务的额外消耗。视频转码可突发占用 CPU 和内存，512 MiB ES 堆、Redis 每节点 128 MiB maxmemory 等配置只适用于小规模开发。应以实时 Allocatable、实际用量和磁盘余量判断能否部署，而不是仅看节点总内存。
+常驻容器合计 requests 为 CPU 2100m、内存 4544 MiB，memory limits 合计 10624 MiB；不包含初始化 Job、Longhorn、系统组件和集群已有业务的额外消耗。视频转码可突发占用 CPU 和内存，512 MiB ES 堆、Redis 每节点 128 MiB maxmemory 等配置只适用于小规模开发。应以实时 Allocatable、实际用量和磁盘余量判断能否部署，而不是仅看节点总内存。
 
 持久卷逻辑容量共 70 GiB，两个 Longhorn 副本约需 140 GiB 原始空间，另加快照、备份、文件系统和余量。RWX 媒体卷依赖 Longhorn share-manager/NFS；核对两个工作节点的 NFS 客户端、iSCSI、存储磁盘和集群已有 multipath 设置。不要通过本清单自动调整主机服务。
 
@@ -180,6 +180,35 @@ kubectl -n videoweb rollout status deployment/vw-gateway --timeout=600s
 
 后续协议升级仍先视频服务、后网关，尤其游客详情和 DASH 路由兼容。TCP readiness 仅检查监听，不证明业务表完整、事务补偿成功或播放器可用；部署后需要另行验证注册登录、上传、游客详情、DASH 播放和 Saga。
 
+## RabbitMQ 单节点配置
+
+两套方案均固定使用 `rabbitmq:4.4.1-management`，只运行 `rabbitmq-0`，不启用集群发现或额外副本。截至 2026-12-06，4.4.1 是官方列出的最新维护版本，4.4 系列社区支持到 2027-07-31；商业长期支持需要另行授权。
+
+本轮直接整合到已有 `rabbitmq.yaml`，不再使用独立的 `deploy/rabbitmq/` 或 `videoweb-mq` 命名空间。既有 Kustomize 已引用此文件，无需增加另一套入口：
+
+- RabbitMQ 资源及 `rabbitmq-auth` Secret 统一放在 `videoweb`，沿用 `app.kubernetes.io/part-of=videoweb` 标签。现有 `videoweb-internal` NetworkPolicy 已允许同命名空间带该标签的业务 Pod 访问，无需额外开放入站。
+- 用户名仍为 `videoweb`，vhost 为 `video_web`，密码和 Erlang cookie 从 `videoweb/rabbitmq-auth` Secret 读取。按选定方案的 `secrets.example.yaml` 准备本地凭据，原先仅存在于 `infrastructure` 的 Secret 不能直接引用。
+- `rabbitmq-config` ConfigMap 与工作负载放在同一文件，设置内存告警 1 GiB、磁盘余量告警 512 MB、控制台日志以及 guest 仅限本机访问。
+- RabbitMQ 请求 500m CPU、1 GiB 内存，上限 2 CPU、2 GiB 内存。原方案继续使用 2 GiB Longhorn PVC；`single-node` 学习方案仍使用 2 GiB 磁盘型 `emptyDir`，Pod 重建会丢失消息及账号数据。
+- 稳定节点名、两个 Service、现有探针及账号初始化方式保持一致。不要直接增加 replicas 来组建集群；Secret 更新也不会自动修改已有账号密码。
+
+若仅部署 RabbitMQ，先从选定方案创建命名空间并准备 `rabbitmq-auth`，再单独应用该方案的 `rabbitmq.yaml`。原方案还须先准备 Longhorn StorageClass；不要同时应用两套文件。
+
+集群内连接地址为 `rabbitmq.videoweb.svc.cluster.local:5672`（默认集群 DNS 后缀），使用上述账号及 vhost。管理界面通过 `kubectl -n videoweb port-forward service/rabbitmq 15672:15672` 访问，本机打开 `http://127.0.0.1:15672`。
+
+部署后可检查：
+
+```sh
+kubectl -n videoweb rollout status statefulset/rabbitmq --timeout=900s
+kubectl -n videoweb exec rabbitmq-0 -- rabbitmq-diagnostics -q check_running
+kubectl -n videoweb exec rabbitmq-0 -- rabbitmq-diagnostics -q check_local_alarms
+kubectl -n videoweb exec rabbitmq-0 -- rabbitmqctl list_permissions -p video_web
+```
+
+本轮面向新实例的配置整理，不自动迁移旧消息；已有 `infrastructure` 实例及其 PVC、Secret 不会自动迁入 `videoweb`，原命名空间的 PVC 也不能直接跨命名空间挂载。已有 4.1 数据的实例须先备份并按官方支持的升级路径和 feature flags 要求处理，不能直接将修改镜像标签视为已完成升级。配置以 `subPath` 挂载，变更后需重新应用选定文件并重建 Pod 才生效；学习方案的 `emptyDir` 数据会随之丢失。
+
+单节点不提供高可用，持久卷也不能代替备份；消息保留还依赖应用声明持久队列、持久化消息和发送确认。`async_service` 及注销重试消费不在本轮接入范围。
+
 ## 网络访问与日常维护
 
 所有 Service 为 ClusterIP，不开放 NodePort、LoadBalancer 或公网 Ingress。策略只限制标签 `app.kubernetes.io/part-of=videoweb` 的 Pod，不接管基础设施命名空间内的其他应用；允许本项目基础设施内部通信、videoweb 访问基础设施，以及 Consul/DTM 访问业务服务。不限制 egress，以保留 DNS、SMTP、服务发现和现有回调链路。真正的租户隔离需要更细的账号、RBAC 和网络规划。
@@ -190,7 +219,7 @@ kubectl -n videoweb rollout status deployment/vw-gateway --timeout=600s
 kubectl -n videoweb port-forward service/vw-gateway 8001:8001
 kubectl -n infrastructure port-forward service/kibana 5601:5601
 kubectl -n infrastructure port-forward service/jaeger 16686:16686
-kubectl -n infrastructure port-forward service/rabbitmq 15672:15672
+kubectl -n videoweb port-forward service/rabbitmq 15672:15672
 ```
 
 网关入口为 `http://127.0.0.1:8001`。公共 Ingress、TLS 和跨命名空间入口控制器放行规则需另外配置，不要直接加 `--address 0.0.0.0` 暴露管理界面。若集群额外配置了 egress/default-deny 策略，还需对应放行；本清单不会取消其他策略。
@@ -210,10 +239,14 @@ python deploy/k8s/Test-Manifests.py
 
 可选下载 Kubernetes v1.35.0 官方 OpenAPI v2 JSON 到 `.tools/kubernetes-1.35-openapi.json`，通过 `--schema deploy/k8s/.tools/kubernetes-1.35-openapi.json` 校验标准资源结构；通过 `--shell /path/to/bash` 执行内嵌 shell 的 `bash -n`。下载由操作者明确执行，脚本不自动联网。
 
-本次验证：18 个清单文件、41 个资源、14 个工作负载、3 份应用配置、15 段 shell 片段；Kustomize 渲染、官方 v1.35 OpenAPI 结构检查和 shell 语法检查通过。未执行真实 API admission、Longhorn 参数验证、证书验证、镜像构建、基础设施集成、浏览器播放或集群容量实测。v1.35.0 结构验证也不能替代目标 k3s v1.35.5 的实际服务端准入。
+原方案历史验证：18 个清单文件、41 个资源、14 个工作负载、3 份应用配置、15 段 shell 片段；Kustomize 渲染、官方 v1.35 OpenAPI 结构检查和 shell 语法检查通过。未执行真实 API admission、Longhorn 参数验证、证书验证、镜像构建、基础设施集成、浏览器播放或集群容量实测。v1.35.0 结构验证也不能替代目标 k3s v1.35.5 的实际服务端准入。
+
+2026-12-06 RabbitMQ 整合后重新通过 Kustomize、引用及配置检查和官方 v1.35 OpenAPI 结构校验：18 个清单、42 个资源、14 个工作负载、3 份应用配置。另核对 RabbitMQ 和 Secret 均位于 `videoweb`，节点 DNS、现有入站策略、存储规格和资源预算一致。本轮未修改内嵌 shell；本机 Git Bash 启动受限，未重复完成 `bash -n`。没有连接集群、创建资源或迁移旧实例。
 
 ## 参考
 
+- [RabbitMQ 版本与支持周期](https://www.rabbitmq.com/release-information)
+- [RabbitMQ 升级要求](https://www.rabbitmq.com/docs/upgrade)
 - [Kubernetes StatefulSet](https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/)
 - [Kustomize](https://kubernetes.io/docs/tasks/manage-kubernetes-objects/kustomization/)
 - [Kubernetes v1.35.0 OpenAPI](https://raw.githubusercontent.com/kubernetes/kubernetes/v1.35.0/api/openapi-spec/swagger.json)

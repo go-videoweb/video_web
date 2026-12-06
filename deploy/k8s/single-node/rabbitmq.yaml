@@ -1,10 +1,29 @@
+# 单节点 RabbitMQ；使用 videoweb 命名空间，保留既有 Secret 名称，不启用集群发现。
+apiVersion: "v1"
+kind: "ConfigMap"
+metadata:
+  name: "rabbitmq-config"
+  namespace: "videoweb"
+data:
+  rabbitmq.conf: |
+    listeners.tcp.default = 5672
+    management.tcp.port = 15672
+    # 应用使用 videoweb 账号，保留 guest 仅限本机访问的限制。
+    loopback_users.guest = true
+    # 给 2 GiB 容器上限预留运行时和其他内存开销。
+    vm_memory_high_watermark.absolute = 1GiB
+    # 沿用原有 2 GiB 临时卷，告警依据所在文件系统的实际剩余空间。
+    disk_free_limit.absolute = 512MB
+    log.console = true
+    log.file = false
+---
 # 固定稳定节点名与 cookie；仅部署消息中间件，不接通尚未实现的异步业务。
 # 数据仅保留在当前 Pod 的磁盘型 emptyDir；Pod 重建会清空，不创建 PVC。
 apiVersion: "v1"
 kind: "Service"
 metadata:
   name: "rabbitmq-headless"
-  namespace: "infrastructure"
+  namespace: "videoweb"
 spec:
   selector:
     app.kubernetes.io/name: "rabbitmq"
@@ -31,7 +50,7 @@ apiVersion: "v1"
 kind: "Service"
 metadata:
   name: "rabbitmq"
-  namespace: "infrastructure"
+  namespace: "videoweb"
 spec:
   selector:
     app.kubernetes.io/name: "rabbitmq"
@@ -54,8 +73,9 @@ apiVersion: "apps/v1"
 kind: "StatefulSet"
 metadata:
   name: "rabbitmq"
-  namespace: "infrastructure"
+  namespace: "videoweb"
 spec:
+  # 增加副本数不会自动组成 RabbitMQ 集群。
   replicas: 1
   selector:
     matchLabels:
@@ -70,7 +90,7 @@ spec:
       automountServiceAccountToken: false
       nodeSelector:
         workload: "heavy"
-      terminationGracePeriodSeconds: 60
+      terminationGracePeriodSeconds: 120
       volumes:
         -
           name: "data"
@@ -78,11 +98,14 @@ spec:
           # sizeLimit=2Gi 是使用上限，不预分配或预留磁盘；节点磁盘压力仍可能导致驱逐。
           emptyDir:
             sizeLimit: "2Gi"
+        - name: "config"
+          configMap:
+            name: "rabbitmq-config"
       containers:
         -
           name: "rabbitmq"
           imagePullPolicy: "IfNotPresent"
-          image: "rabbitmq:4.1.0-management"
+          image: "rabbitmq:4.4.1-management"
           env:
             -
               # 空数据目录初始化时创建的默认 RabbitMQ 用户名；不会覆盖已有用户。
@@ -111,7 +134,7 @@ spec:
             -
               # RabbitMQ/Erlang 逻辑节点名（rabbit@主机），这里与 StatefulSet 的稳定 DNS 名称对应。
               name: "RABBITMQ_NODENAME"
-              value: "rabbit@rabbitmq-0.rabbitmq-headless.infrastructure.svc.cluster.local"
+              value: "rabbit@rabbitmq-0.rabbitmq-headless.videoweb.svc.cluster.local"
             -
               # 允许节点名使用完整域名，需与上方 RABBITMQ_NODENAME 的 FQDN 配套。
               name: "RABBITMQ_USE_LONGNAME"
@@ -126,11 +149,11 @@ spec:
               containerPort: 15672
           resources:
             requests:
-              cpu: "100m"
-              memory: "256Mi"
+              cpu: "500m"
+              memory: "1Gi"
             limits:
-              cpu: "1000m"
-              memory: "512Mi"
+              cpu: "2"
+              memory: "2Gi"
           # rabbitmq-diagnostics ping 检查 Erlang 节点可响应，不验证队列或消息内容。
           # startup 成功前不执行 readiness/liveness；连续失败达到 failureThreshold 后重启容器。
           # periodSeconds 是间隔秒数，timeoutSeconds 是单次超时秒数，failureThreshold 是连续失败次数。
@@ -141,6 +164,7 @@ spec:
                 - "-q"
                 - "ping"
             periodSeconds: 10
+            timeoutSeconds: 10
             failureThreshold: 90
           # check_running 检查 RabbitMQ 应用已运行，不代表全部 vhost、账号、队列和消费者均已就绪。
           # 失败只标记 Pod 未就绪，不重启容器；普通 Service 会按就绪状态选择后端。
@@ -167,6 +191,11 @@ spec:
               name: "data"
               # RabbitMQ 节点数据目录，包含账号、队列定义及落盘消息；消息持久性也取决于卷。
               mountPath: "/var/lib/rabbitmq"
+            - name: "config"
+              # subPath 配置更新后需重建 Pod；emptyDir 数据随 Pod 重建丢失。
+              mountPath: "/etc/rabbitmq/conf.d/90-videoweb.conf"
+              subPath: "rabbitmq.conf"
+              readOnly: true
   # 关联上方 Headless Service，为 Pod 提供稳定 DNS/身份；稳定名称不代表 emptyDir 数据会保留。
   serviceName: "rabbitmq-headless"
   podManagementPolicy: "Parallel"
