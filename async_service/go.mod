@@ -3,6 +3,7 @@ module async_service
 go 1.25.0
 
 require (
+	github.com/Azure/go-amqp v1.7.0
 	github.com/go-kratos/kratos/v2 v2.8.4
 	github.com/google/wire v0.6.0
 	github.com/rabbitmq/rabbitmq-amqp-go-client v1.4.0
@@ -17,7 +18,6 @@ require (
 )
 
 require (
-	github.com/Azure/go-amqp v1.7.0 // indirect
 	github.com/armon/go-metrics v0.4.1 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/fatih/color v1.16.0 // indirect

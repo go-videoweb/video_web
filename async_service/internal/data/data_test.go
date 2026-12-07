@@ -41,6 +41,36 @@ func (c *testRabbitConnection) State() amqp.ILifeCycleState {
 	return &amqp.StateOpen{}
 }
 
+// Management 不用于生命周期测试，消费者路由另由公共模块的测试验证。
+func (c *testRabbitConnection) Management() *amqp.AmqpManagement { return nil }
+
+// NewConsumer 防止生命周期测试意外开启订阅。
+func (c *testRabbitConnection) NewConsumer(ctx context.Context, queueName string, options amqp.IConsumerOptions) (*amqp.Consumer, error) {
+	return nil, errors.New("生命周期测试不应订阅队列")
+}
+
+// TestOpenRetryConsumerLifecycle 验证未启动、连接断开及停止后均不能建立消费订阅。
+func TestOpenRetryConsumerLifecycle(t *testing.T) {
+	d, err := NewData(testConfig("127.0.0.1:8500"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close(context.Background())
+	if _, err := d.OpenRetryConsumer(context.Background(), 0); err == nil {
+		t.Fatal("未启动连接却允许订阅")
+	}
+	d.rabbit = &testRabbitConnection{closed: true}
+	if _, err := d.OpenRetryConsumer(context.Background(), 0); err == nil {
+		t.Fatal("连接断开后仍允许订阅")
+	}
+	if err := d.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.OpenRetryConsumer(context.Background(), 0); err == nil {
+		t.Fatal("服务停止后仍允许订阅")
+	}
+}
+
 // testConfig 提供独立测试配置，所有地址均由当前测试的本地服务提供。
 func testConfig(consulAddress string) *conf.Bootstrap {
 	return &conf.Bootstrap{

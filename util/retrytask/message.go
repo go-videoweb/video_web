@@ -52,3 +52,32 @@ func NewAccountDeletion(userID int64, retryCount uint32) (Message, error) {
 func AccountDeletionMessageID(userID int64, retryCount uint32) string {
 	return fmt.Sprintf("account.delete:%d:%d", userID, retryCount)
 }
+
+// DecodeAccountDeletion 校验消息版本、已登记的服务与方法，以及注销参数。
+// 不接受数值形式的 user_id；沿用生产者的字符串 int64 契约，不动态调用任意 RPC。
+func DecodeAccountDeletion(body []byte) (AccountDeletionParams, error) {
+	var message Message
+	if err := json.Unmarshal(body, &message); err != nil {
+		return AccountDeletionParams{}, errors.New("重试消息不是有效的 JSON 对象")
+	}
+	if message.Version != Version {
+		return AccountDeletionParams{}, errors.New("不支持的重试消息版本")
+	}
+	if message.Service != UserService {
+		return AccountDeletionParams{}, errors.New("未登记的重试目标服务")
+	}
+	if message.Method != AccountDeletionMethod {
+		return AccountDeletionParams{}, errors.New("未登记的重试方法")
+	}
+	var params AccountDeletionParams
+	if err := json.Unmarshal(message.Params, &params); err != nil {
+		return AccountDeletionParams{}, errors.New("注销重试参数格式无效")
+	}
+	if params.UserID <= 0 {
+		return AccountDeletionParams{}, errors.New("待注销用户 ID 必须大于零")
+	}
+	if params.RetryCount == 0 || params.RetryCount > MaxAccountDeletionRetries {
+		return AccountDeletionParams{}, errors.New("注销重试轮次必须为 1 至 5")
+	}
+	return params, nil
+}

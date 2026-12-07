@@ -35,3 +35,35 @@ func TestAccountDeletionInvalidParams(t *testing.T) {
 		t.Fatal("非法用户 ID 未被拒绝")
 	}
 }
+
+// TestDecodeAccountDeletion 验证登记范围、参数类型、轮次及大整数 ID。
+func TestDecodeAccountDeletion(t *testing.T) {
+	message, err := NewAccountDeletion(9223372036854775807, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(message)
+	params, err := DecodeAccountDeletion(body)
+	if err != nil || params.UserID != 9223372036854775807 || params.RetryCount != 5 {
+		t.Fatal("生产者消息不能被正确解析", params, err)
+	}
+	invalid := []string{
+		`null`,
+		`[]`,
+		`{`,
+		`{"version":2,"service":"videoweb.user.service","method":"RetryAccountDeletion"}`,
+		`{"version":1,"service":"other","method":"RetryAccountDeletion"}`,
+		`{"version":1,"service":"videoweb.user.service","method":"other"}`,
+		`{"version":1,"service":"videoweb.user.service","method":"RetryAccountDeletion","params":null}`,
+		`{"version":1,"service":"videoweb.user.service","method":"RetryAccountDeletion","params":{"user_id":7,"retry_count":1}}`,
+		`{"version":1,"service":"videoweb.user.service","method":"RetryAccountDeletion","params":{"user_id":"0","retry_count":1}}`,
+		`{"version":1,"service":"videoweb.user.service","method":"RetryAccountDeletion","params":{"user_id":"9223372036854775808","retry_count":1}}`,
+		`{"version":1,"service":"videoweb.user.service","method":"RetryAccountDeletion","params":{"user_id":"7","retry_count":0}}`,
+		`{"version":1,"service":"videoweb.user.service","method":"RetryAccountDeletion","params":{"user_id":"7","retry_count":6}}`,
+	}
+	for _, body := range invalid {
+		if _, err := DecodeAccountDeletion([]byte(body)); err == nil {
+			t.Fatalf("非法消息被接受: %s", body)
+		}
+	}
+}

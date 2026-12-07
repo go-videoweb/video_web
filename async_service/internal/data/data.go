@@ -25,6 +25,8 @@ var ProviderSet = wire.NewSet(NewData)
 
 // rabbitConnection 表达连接生命周期，便于离线验证启动失败与关闭行为。
 type rabbitConnection interface {
+	rabbitmq.ConsumerConnection
+	Management() *rmq.AmqpManagement
 	Close(ctx context.Context) error
 	State() rmq.ILifeCycleState
 }
