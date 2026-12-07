@@ -10,13 +10,13 @@
 go run ./cmd/async_service -conf ./configs/config.yaml
 ```
 
-集群内 Consul 地址通常为 `consul.infrastructure.svc.cluster.local:8500`，RabbitMQ 主机为 `rabbitmq.videoweb.svc.cluster.local`、端口 5672、vhost `video_web`，用户名和密码须与部署的 Secret 对应。当前仅提供 AMQP 明文连接，与既有单节点部署一致。
+集群内 Consul 地址通常为 `consul.infrastructure.svc.cluster.local:8500`，RabbitMQ 主机为 `rabbitmq.videoweb.svc.cluster.local`、端口 5672、vhost `video_web`，用户名和密码须与部署的 Secret 对应。当前使用官方 `rabbitmq-amqp-go-client v1.4.0`，通过 AMQP 1.0 明文连接 RabbitMQ 4.x，显式采用用户名/密码认证；仍使用既有 5672 端口，不需要增加 HTTP 管理端口依赖。客户端要求 Go 1.25 或更高版本，共享 util 的服务模块同步提高最低 Go 版本。
 
 启动时先请求 Consul 的 leader 状态，再连接 RabbitMQ；Consul 默认 HTTP 超时为 5 秒，RabbitMQ TCP 与 AMQP 握手总超时为 10 秒，可在示例中的对应字段调整。检查失败时启动失败并关闭资源，错误不打印消息连接的密码或完整 URI。Consul 检查只证明服务可访问，不代表已经发现了用户 RPC 实例。
 
 追踪地址为空时不初始化追踪；需要时配置 `trace.endpoint`，复用本仓库 `util/monitor`。本服务不再依赖发布版 `vw_sharelib`。旧 DAL、缓存和索引占位文件本批保留，不会初始化 MySQL、Redis、MongoDB 或 Elasticsearch。
 
-正常关闭时释放 AMQP 与 HTTP 空闲连接，AMQP 关闭默认最多等待 5 秒；重复停止安全。当前只做首次建连，不增加断线自动重连或失败任务补投。
+正常关闭时释放 AMQP 与 HTTP 空闲连接，向 AMQP 关闭操作传入最长 5 秒的 context；SDK 底层 TCP 关闭仍有独立等待机制，此值不是完整关闭耗时的硬上限。重复停止安全。当前只做首次建连，显式关闭 SDK 的自动重连和拓扑恢复，不增加失败任务补投。
 
 ## 生成与验证
 
@@ -30,3 +30,17 @@ go build -mod=readonly ./...
 新增测试使用本地 HTTP/TCP 测试服务及内存连接桩，验证配置、服务发现、连接关闭和握手超时；不连接业务数据库或真实 RabbitMQ。真实环境启动、认证及退出仍需后续联调确认。
 
 本批全模块测试及构建通过，另外覆盖了启动检查失败退出和服务关闭打断未完成握手。为使保留的 DAL 草稿可以编译，GORM 已对齐用户、视频服务的 v1.25.12，与既有 dbresolver v1.5.3 配套；没有生成 DAL 或访问数据库。
+
+## 第二步：共享契约与用户服务生产者
+
+消息外壳定义在 `util/retrytask`，只包含 `version`、逻辑 `service`、`method` 和 `params`。注销参数为字符串形式的 `user_id` 及当前 `retry_count`（1 至 5）；不携带密码、token、IP 列表或延迟时间。
+
+用户服务的 `SendAccountDeletionRetry` 已接通生产者，在配置 `data.rabbit` 后，于用户服务启动时声明持久的 Direct 交换机 `retry_exchange`、工作队列 `retry_queue1`，并以 `retry_queue` 绑定。发送消息使用相同 routing key，内容为持久 JSON，追踪 ID 形如 `account.delete:7:1`。AMQP 建连、URI 编码和路由声明放在 `util/rabbitmq`，异步服务复用其连接流程。
+
+本批依然没有启动异步消费者，不计算或等待指数退避，不调用注销续办 RPC。当前只有消息进入队列；要自动执行注销仍需完成第三、四步。AMQP 1.0 发布会等待服务端接收结果，仅 `Accepted` 视为成功；`Rejected`、`Released`、其他结果和发送错误均返回业务层，等待确认期间支持请求 context 取消。不增加失败状态、重连或定时补投。`message_id` 仅用于追踪，不自动去重。
+
+用户服务未配置 `data.rabbit` 时保留明确的未配置发送器；配置后必须准备真实地址、账号、vhost 和 RabbitMQ，否则启动失败。参考 `vw_user/configs/config-demo.yaml` 同步自己的本机配置，本批不修改被忽略的配置文件。连接通过 Wire 清理，在启动失败或正常退出时释放。
+
+第二步已通过公共消息与路由测试、用户发送器及注销状态 SQL 的定向离线测试、用户 biz/service 回归，以及用户和异步服务全模块构建。异步服务全模块测试通过。没有连接真实 RabbitMQ、发送真实消息或连接业务数据库；用户 data 验证排除了含真实数据库初始化的 `test_helper.go`。
+
+AMQP 1.0 调整后重新通过上述验证，另通过视频服务全模块构建和网关 api/cmd/internal 业务目录构建。测试覆盖持久 JSON 属性、非 Accepted 结果处理、确认等待取消、关闭错误及重复关闭；握手超时和取消仍使用本地测试 TCP 服务验证。网关原有 tmp 草稿不属于此次验证范围。

@@ -17,8 +17,8 @@ const MaxAccountDeletionRetries uint32 = 5
 // accountDeletionFailureTimeout 限制原请求取消后的消息发送或失败状态写入时间。
 const accountDeletionFailureTimeout = 5 * time.Second
 
-// AccountDeletionRetrySender 预留可靠发送接口，nil 表示具体发送实现已确认接收任务。
-// 使用公开的续办 RPC 消息作为任务契约，不携带密码或 token；当前默认实现明确报未配置。
+// AccountDeletionRetrySender 提交续办任务，业务层不依赖 RabbitMQ 路由或延迟细节。
+// 使用公开的续办 RPC 消息作为参数，不携带密码或 token；未配置发送器时明确返回错误。
 type AccountDeletionRetrySender interface {
 	SendAccountDeletionRetry(ctx context.Context, task *idv1.RetryAccountDeletionReq) error
 }

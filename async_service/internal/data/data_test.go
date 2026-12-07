@@ -14,7 +14,7 @@ import (
 
 	"async_service/internal/conf"
 
-	amqp "github.com/rabbitmq/amqp091-go"
+	amqp "github.com/rabbitmq/rabbitmq-amqp-go-client/pkg/rabbitmqamqp"
 	"google.golang.org/protobuf/types/known/durationpb"
 )
 
@@ -25,16 +25,21 @@ type testRabbitConnection struct {
 	deadline time.Time // 关闭方法收到的截止时间。
 }
 
-// CloseDeadline 记录关闭动作，供生命周期断言使用。
-func (c *testRabbitConnection) CloseDeadline(deadline time.Time) error {
+// Close 记录关闭动作及 context 截止时间，供生命周期断言使用。
+func (c *testRabbitConnection) Close(ctx context.Context) error {
 	c.closed = true
 	c.closes++
-	c.deadline = deadline
+	c.deadline, _ = ctx.Deadline()
 	return nil
 }
 
-// IsClosed 返回模拟连接的关闭状态。
-func (c *testRabbitConnection) IsClosed() bool { return c.closed }
+// State 返回模拟连接的 AMQP 1.0 生命周期状态。
+func (c *testRabbitConnection) State() amqp.ILifeCycleState {
+	if c.closed {
+		return &amqp.StateClosed{}
+	}
+	return &amqp.StateOpen{}
+}
 
 // testConfig 提供独立测试配置，所有地址均由当前测试的本地服务提供。
 func testConfig(consulAddress string) *conf.Bootstrap {

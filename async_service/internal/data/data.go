@@ -4,20 +4,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
-	"net/url"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"async_service/internal/conf"
+	"util/rabbitmq"
 
 	"github.com/go-kratos/kratos/contrib/registry/consul/v2"
 	"github.com/go-kratos/kratos/v2/registry"
 	"github.com/google/wire"
 	consulAPI "github.com/hashicorp/consul/api"
+	rmq "github.com/rabbitmq/rabbitmq-amqp-go-client/pkg/rabbitmqamqp"
 	"google.golang.org/protobuf/types/known/durationpb"
 )
 
@@ -26,8 +25,8 @@ var ProviderSet = wire.NewSet(NewData)
 
 // rabbitConnection 表达连接生命周期，便于离线验证启动失败与关闭行为。
 type rabbitConnection interface {
-	CloseDeadline(deadline time.Time) error
-	IsClosed() bool
+	Close(ctx context.Context) error
+	State() rmq.ILifeCycleState
 }
 
 // rabbitDialer 表达带超时的 AMQP 建连边界，测试可替换为内存连接。
@@ -103,7 +102,7 @@ func (d *Data) Start(ctx context.Context) error {
 		return errors.New("异步服务连接已关闭")
 	}
 	if d.rabbit != nil {
-		if d.rabbit.IsClosed() {
+		if _, open := d.rabbit.State().(*rmq.StateOpen); !open {
 			return errors.New("RabbitMQ 连接已断开")
 		}
 		return nil
@@ -138,14 +137,9 @@ func (d *Data) Close(ctx context.Context) error {
 	}
 	connection := d.rabbit
 	d.rabbit = nil
-	if connection.IsClosed() {
-		return nil
-	}
-	deadline := time.Now().Add(5 * time.Second)
-	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
-		deadline = ctxDeadline
-	}
-	return connection.CloseDeadline(deadline)
+	closeContext, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return connection.Close(closeContext)
 }
 
 // configuredTimeout 读取可选时长，显式配置必须合法且大于零。
@@ -162,30 +156,16 @@ func configuredTimeout(value *durationpb.Duration, fallback time.Duration) (time
 	return value.AsDuration(), nil
 }
 
-// rabbitURI 用标准 URL 编码凭据及 vhost，显式区分路径分隔符和 vhost 自身的斜线。
+// rabbitURI 映射本服务配置，复用公共 URI 校验和特殊字符编码。
 func rabbitURI(c *conf.Rabbit) (string, error) {
 	if c == nil {
 		return "", errors.New("RabbitMQ 配置缺失")
 	}
-	if strings.TrimSpace(c.GetHost()) == "" {
-		return "", errors.New("RabbitMQ 主机不能为空")
-	}
-	port, err := strconv.Atoi(c.GetPort())
-	if err != nil || port < 1 || port > 65535 {
-		return "", errors.New("RabbitMQ 端口必须为 1 至 65535")
-	}
-	if c.GetUsername() == "" || c.GetPassword() == "" {
-		return "", errors.New("RabbitMQ 用户名及密码不能为空")
-	}
-	if c.GetVhost() == "" {
-		return "", errors.New("RabbitMQ vhost 不能为空")
-	}
-	uri := url.URL{
-		Scheme:  "amqp",
-		Host:    net.JoinHostPort(c.GetHost(), strconv.Itoa(port)),
-		User:    url.UserPassword(c.GetUsername(), c.GetPassword()),
-		Path:    "/" + c.GetVhost(),
-		RawPath: "/" + url.PathEscape(c.GetVhost()),
-	}
-	return uri.String(), nil
+	return (rabbitmq.Config{
+		Host:     c.GetHost(),
+		Port:     c.GetPort(),
+		Username: c.GetUsername(),
+		Password: c.GetPassword(),
+		Vhost:    c.GetVhost(),
+	}).URI()
 }

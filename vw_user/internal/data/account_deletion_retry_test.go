@@ -67,9 +67,14 @@ func TestAccountDeletionFailureStateSQL(t *testing.T) {
 	}
 }
 
-// TestAccountDeletionSenderNotConfigured 验证默认实现明确拒绝发送，不冒充自动续办已经可用。
+// TestAccountDeletionSenderNotConfigured 验证未配置 RabbitMQ 时明确拒绝发送。
 func TestAccountDeletionSenderNotConfigured(t *testing.T) {
-	err := NewAccountDeletionRetrySender().SendAccountDeletionRetry(context.Background(), &idv1.RetryAccountDeletionReq{UserId: 7, RetryCount: 1})
+	sender, cleanup, err := NewAccountDeletionRetrySender(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	err = sender.SendAccountDeletionRetry(context.Background(), &idv1.RetryAccountDeletionReq{UserId: 7, RetryCount: 1})
 	if !errors.Is(err, errdef.ErrAccountDeletionRetryNotConfigured) {
 		t.Fatal(err)
 	}

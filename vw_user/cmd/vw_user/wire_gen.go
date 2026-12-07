@@ -47,7 +47,12 @@ func wireApp(confServer *conf.Server, confData *conf.Data, registry *conf.Regist
 	fileRepo := data.NewFileRepo(dataData, logger)
 	fileUsecase := biz.NewFileUsecase(logger, fileRepo, userIdentityRepo)
 	accountDeletionUsecase := biz.NewAccountDeletionUsecase(userIdentityRepo, transaction, fileUsecase)
-	accountDeletionRetrySender := data.NewAccountDeletionRetrySender()
+	accountDeletionRetrySender, cleanup3, err := data.NewAccountDeletionRetrySender(confData, logger)
+	if err != nil {
+		cleanup2()
+		cleanup()
+		return nil, nil, err
+	}
 	accountDeletionWorkflow := biz.NewAccountDeletionWorkflow(userIdentityRepo, userIdentityUsecase, followUsecase, favoritesUsecase, videoAccountDeletionRepo, accountDeletionUsecase, accountDeletionRetrySender, logger)
 	userIdentityService := service.NewUserIdentityService(userIdentityUsecase, accountDeletionWorkflow, logger)
 	userInfoUsecase := biz.NewUserInfoUsecase(userInfoRepo, captchaRepo, logger)
@@ -61,6 +66,7 @@ func wireApp(confServer *conf.Server, confData *conf.Data, registry *conf.Regist
 	registrar := server.NewRegistrar(registry)
 	app := newApp(logger, grpcServer, registrar)
 	return app, func() {
+		cleanup3()
 		cleanup2()
 		cleanup()
 	}, nil
