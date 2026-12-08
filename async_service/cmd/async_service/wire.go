@@ -4,8 +4,10 @@
 package main
 
 import (
+	"async_service/internal/biz"
 	"async_service/internal/conf"
 	"async_service/internal/data"
+	"async_service/internal/service"
 	"async_service/server"
 
 	"github.com/go-kratos/kratos/v2"
@@ -13,7 +15,7 @@ import (
 	"github.com/google/wire"
 )
 
-// wireApp 仅装配异步服务自身的连接管理及后台生命周期。
+// wireApp 装配后台生命周期和 server/service/biz/data 消息处理链。
 func wireApp(c *conf.Bootstrap, logger log.Logger) (*kratos.App, func(), error) {
-	panic(wire.Build(data.ProviderSet, server.ProviderSet, newApp))
+	panic(wire.Build(data.ProviderSet, biz.ProviderSet, service.ProviderSet, server.ProviderSet, newApp))
 }

@@ -8,28 +8,26 @@ import (
 	"time"
 
 	"util/rabbitmq"
-	"util/retrytask"
 
 	"github.com/go-kratos/kratos/v2/log"
 	rmq "github.com/rabbitmq/rabbitmq-amqp-go-client/pkg/rabbitmqamqp"
 )
 
-// RetryHandler 执行一轮注销续办；只有本轮完成或已明确交接下一轮时才能返回 nil。
-// 实现必须响应 ctx 取消；消费者不会增加轮次或自行发送下一轮消息。
-type RetryHandler func(ctx context.Context, params retrytask.AccountDeletionParams) error
+// MessageHandler 接收原始消息与接收时刻，由 service 完成校验和业务调用。
+// 实现必须响应 ctx 取消，只有返回 nil 才允许确认当前消息。
+type MessageHandler func(ctx context.Context, body []byte, receivedAt time.Time) error
 
 // RetryConsumer 将一个订阅收到的消息交给有限个 goroutine 等待和处理。
 type RetryConsumer struct {
-	concurrency int32                                          // 等待和执行合计上限，应与订阅的 InitialCredits 一致。
-	handler     RetryHandler                                   // 下一步接入的业务 RPC 处理函数，禁止空处理函数伪报成功。
-	log         *log.Helper                                    // 记录任务标识及错误，不输出消息正文。
-	now         func() time.Time                               // 接收时钟，测试可替换以验证计时起点。
-	wait        func(ctx context.Context, due time.Time) error // 可取消等待，测试无需实际等待几十分钟。
+	concurrency int32            // 等待和执行合计上限，应与订阅的 InitialCredits 一致。
+	handler     MessageHandler   // 实际装配为 service 的消息处理方法。
+	log         *log.Helper      // 记录任务标识及错误，不输出消息正文。
+	now         func() time.Time // 接收时钟，测试可替换以验证计时起点。
 }
 
 // NewRetryConsumer 构造接收调度器，不连接 RabbitMQ；零上限采用默认 500。
-// handler 必须提供，正式入口在注销 RPC 接入前不创建调度器或开启订阅。
-func NewRetryConsumer(concurrency int32, handler RetryHandler, logger log.Logger) (*RetryConsumer, error) {
+// handler 必须提供；正式入口已装配 service，但在注销 RPC 接入前尚不开启订阅。
+func NewRetryConsumer(concurrency int32, handler MessageHandler, logger log.Logger) (*RetryConsumer, error) {
 	if concurrency == 0 {
 		concurrency = rabbitmq.DefaultRetryConcurrency
 	}
@@ -47,7 +45,6 @@ func NewRetryConsumer(concurrency int32, handler RetryHandler, logger log.Logger
 		handler:     handler,
 		log:         log.NewHelper(logger),
 		now:         time.Now,
-		wait:        waitUntil,
 	}, nil
 }
 
@@ -105,7 +102,7 @@ func (c *RetryConsumer) Run(ctx context.Context, consumer rabbitmq.Consumer) (ru
 	}
 }
 
-// process 校验消息、等待本轮退避时间，处理成功后仅确认当前消息。
+// process 读取传输消息并调用 service，成功后仅确认当前消息。
 func (c *RetryConsumer) process(ctx context.Context, delivery rmq.IDeliveryContext, receivedAt time.Time) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -113,38 +110,14 @@ func (c *RetryConsumer) process(ctx context.Context, delivery rmq.IDeliveryConte
 	if delivery == nil || delivery.Message() == nil {
 		return errors.New("收到空重试消息")
 	}
-	params, err := retrytask.DecodeAccountDeletion(delivery.Message().GetData())
-	if err != nil {
+	if err := c.handler(ctx, delivery.Message().GetData(), receivedAt); err != nil {
 		return err
-	}
-	// 轮次已限制为 1 至 5；左移等价于 2^(retry_count+5)，结果单位为秒。
-	delay := time.Duration(uint64(1)<<(params.RetryCount+5)) * time.Second
-	if err := c.wait(ctx, receivedAt.Add(delay)); err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := c.handler(ctx, params); err != nil {
-		return fmt.Errorf("注销续办未完成 user_id=%d retry_count=%d: %w", params.UserID, params.RetryCount, err)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if err := delivery.Accept(ctx); err != nil {
-		return fmt.Errorf("确认重试消息失败 user_id=%d retry_count=%d: %w", params.UserID, params.RetryCount, err)
+		return fmt.Errorf("确认重试消息失败: %w", err)
 	}
 	return nil
-}
-
-// waitUntil 等待到接收时刻推导的截止时间，取消时释放定时器，不提前确认消息。
-func waitUntil(ctx context.Context, due time.Time) error {
-	timer := time.NewTimer(time.Until(due))
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return ctx.Err()
-	}
 }

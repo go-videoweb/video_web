@@ -20,8 +20,8 @@ import (
 	"google.golang.org/protobuf/types/known/durationpb"
 )
 
-// ProviderSet 只装配当前后台服务需要的消息连接和服务发现。
-var ProviderSet = wire.NewSet(NewData)
+// ProviderSet 装配当前后台服务使用的基础设施连接和任务仓储实现。
+var ProviderSet = wire.NewSet(NewData, NewAccountDeletionRetryRepo)
 
 // rabbitConnection 表达连接生命周期，便于离线验证启动失败与关闭行为。
 type rabbitConnection interface {

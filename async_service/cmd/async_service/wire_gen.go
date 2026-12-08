@@ -7,8 +7,10 @@
 package main
 
 import (
+	"async_service/internal/biz"
 	"async_service/internal/conf"
 	"async_service/internal/data"
+	"async_service/internal/service"
 	"async_service/server"
 	"github.com/go-kratos/kratos/v2"
 	"github.com/go-kratos/kratos/v2/log"
@@ -20,14 +22,20 @@ import (
 
 // Injectors from wire.go:
 
-// wireApp 仅装配异步服务自身的连接管理及后台生命周期。
+// wireApp 装配后台生命周期和 server/service/biz/data 消息处理链。
 func wireApp(c *conf.Bootstrap, logger log.Logger) (*kratos.App, func(), error) {
 	dataData, err := data.NewData(c)
 	if err != nil {
 		return nil, nil, err
 	}
-	rabbitMQ := server.NewRabbitMQServer(dataData, logger)
-	app := newApp(logger, rabbitMQ)
+	accountDeletionRetryRepo := data.NewAccountDeletionRetryRepo()
+	accountDeletionRetryUsecase := biz.NewAccountDeletionRetryUsecase(accountDeletionRetryRepo)
+	retryService := service.NewRetryService(accountDeletionRetryUsecase)
+	rabbitMQServer, err := server.NewRabbitMQServer(dataData, retryService, logger)
+	if err != nil {
+		return nil, nil, err
+	}
+	app := newApp(logger, rabbitMQServer)
 	return app, func() {
 	}, nil
 }

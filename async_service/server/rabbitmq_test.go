@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -10,8 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"async_service/internal/biz"
 	"async_service/internal/conf"
 	"async_service/internal/data"
+	"async_service/internal/service"
+	amqp "github.com/Azure/go-amqp"
 
 	"github.com/go-kratos/kratos/v2/log"
 	"google.golang.org/protobuf/types/known/durationpb"
@@ -39,7 +43,11 @@ func TestStopCancelsStartup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	worker := NewRabbitMQServer(d, log.NewStdLogger(io.Discard))
+	tasks := service.NewRetryService(biz.NewAccountDeletionRetryUsecase(data.NewAccountDeletionRetryRepo()))
+	worker, err := NewRabbitMQServer(d, tasks, log.NewStdLogger(io.Discard))
+	if err != nil {
+		t.Fatal(err)
+	}
 	started := make(chan error, 1)
 	go func() { started <- worker.Start(context.Background()) }()
 	_ = listener.(*net.TCPListener).SetDeadline(time.Now().Add(3 * time.Second))
@@ -60,5 +68,58 @@ func TestStopCancelsStartup(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("关闭未打断启动")
+	}
+}
+
+// layeredRetryRepo 将测试结果作为业务仓储结果返回，用于验证完整分层调用链。
+type layeredRetryRepo func(ctx context.Context, userID int64, retryCount uint32) error
+
+// RetryAccountDeletion 实现 biz 定义的外部调用接口。
+func (f layeredRetryRepo) RetryAccountDeletion(ctx context.Context, userID int64, retryCount uint32) error {
+	return f(ctx, userID, retryCount)
+}
+
+// TestLayeredRetryProcessing 验证 server 经 service/biz 到达仓储，失败时不确认消息。
+func TestLayeredRetryProcessing(t *testing.T) {
+	for _, mode := range []string{"success", "invalid", "business", "not_configured"} {
+		t.Run(mode, func(t *testing.T) {
+			calls := 0
+			var repo biz.AccountDeletionRetryRepo = layeredRetryRepo(func(ctx context.Context, userID int64, retryCount uint32) error {
+				calls++
+				if userID != 7 || retryCount != 1 {
+					t.Fatal("调用参数不正确")
+				}
+				return nil
+			})
+			if mode == "not_configured" {
+				repo = data.NewAccountDeletionRetryRepo()
+			}
+			tasks := service.NewRetryService(biz.NewAccountDeletionRetryUsecase(repo))
+			worker, err := NewRabbitMQServer(nil, tasks, log.NewStdLogger(io.Discard))
+			if err != nil {
+				t.Fatal(err)
+			}
+			delivery := newTestDelivery(t, 1)
+			if mode == "invalid" {
+				delivery.message = amqp.NewMessage([]byte(`{"version":99}`))
+			}
+			if mode == "business" {
+				delivery.message = amqp.NewMessage([]byte(`{"version":1,"service":"videoweb.user.service","method":"RetryAccountDeletion","params":{"user_id":"7","retry_count":6}}`))
+			}
+			// 使用过去的接收时刻，使真实 biz 定时器立即结束，不修改业务等待实现。
+			err = worker.consumer.process(context.Background(), delivery, time.Now().Add(-time.Hour))
+			if mode == "success" {
+				if err != nil || calls != 1 || delivery.accepted.Load() != 1 {
+					t.Fatal("成功消息未沿完整调用链处理和确认", err)
+				}
+				return
+			}
+			if err == nil || calls != 0 || delivery.attempts.Load() != 0 {
+				t.Fatal("失败消息被外部执行或被确认", err)
+			}
+			if mode == "not_configured" && !errors.Is(err, biz.ErrAccountDeletionRetryNotConfigured) {
+				t.Fatal("未接入 RPC 被误报为成功", err)
+			}
+		})
 	}
 }
