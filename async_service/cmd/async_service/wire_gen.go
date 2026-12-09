@@ -28,10 +28,10 @@ func wireApp(c *conf.Bootstrap, logger log.Logger) (*kratos.App, func(), error) 
 	if err != nil {
 		return nil, nil, err
 	}
-	accountDeletionRetryRepo := data.NewAccountDeletionRetryRepo()
-	accountDeletionRetryUsecase := biz.NewAccountDeletionRetryUsecase(accountDeletionRetryRepo)
+	accountDeletionRetryRepo := data.NewAccountDeletionRetryRepo(dataData)
+	accountDeletionRetryUsecase := biz.NewAccountDeletionRetryUsecase(accountDeletionRetryRepo, logger)
 	retryService := service.NewRetryService(accountDeletionRetryUsecase)
-	rabbitMQServer, err := server.NewRabbitMQServer(dataData, retryService, logger)
+	rabbitMQServer, err := server.NewRabbitMQServer(c, dataData, retryService, logger)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -26,7 +26,7 @@ type RetryConsumer struct {
 }
 
 // NewRetryConsumer 构造接收调度器，不连接 RabbitMQ；零上限采用默认 500。
-// handler 必须提供；正式入口已装配 service，但在注销 RPC 接入前尚不开启订阅。
+// handler 必须提供，正式入口装配为 service 的消息处理方法。
 func NewRetryConsumer(concurrency int32, handler MessageHandler, logger log.Logger) (*RetryConsumer, error) {
 	if concurrency == 0 {
 		concurrency = rabbitmq.DefaultRetryConcurrency
@@ -64,7 +64,13 @@ func (c *RetryConsumer) Run(ctx context.Context, consumer rabbitmq.Consumer) (ru
 		workers.Wait()
 		closeCtx, closeCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer closeCancel()
-		runErr = errors.Join(runErr, consumer.Close(closeCtx))
+		closeErr := consumer.Close(closeCtx)
+		if closeErr != nil && runErr == context.Canceled {
+			// Kratos 将 context.Canceled 视为正常停止，关闭失败必须独立返回才能被记录。
+			runErr = fmt.Errorf("关闭重试消费链路失败: %w", closeErr)
+		} else {
+			runErr = errors.Join(runErr, closeErr)
+		}
 	}()
 	slots := make(chan struct{}, c.concurrency)
 	for {

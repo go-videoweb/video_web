@@ -30,7 +30,7 @@ func (r *retryRepoRecorder) RetryAccountDeletion(ctx context.Context, userID int
 // TestRetryServiceValidation 验证无效消息不会穿过 service 和 biz 调用外部仓储。
 func TestRetryServiceValidation(t *testing.T) {
 	r := &retryRepoRecorder{}
-	s := NewRetryService(biz.NewAccountDeletionRetryUsecase(r))
+	s := NewRetryService(biz.NewAccountDeletionRetryUsecase(r, nil))
 	invalid := []string{
 		`null`, `[]`, `{`,
 		`{"version":2,"service":"videoweb.user.service","method":"RetryAccountDeletion"}`,
@@ -62,7 +62,7 @@ func TestRetryServiceValidation(t *testing.T) {
 func TestRetryServiceDispatch(t *testing.T) {
 	sentinel := errors.New("rpc not completed")
 	r := &retryRepoRecorder{err: sentinel}
-	s := NewRetryService(biz.NewAccountDeletionRetryUsecase(r))
+	s := NewRetryService(biz.NewAccountDeletionRetryUsecase(r, nil))
 	message, err := retrytask.NewAccountDeletion(9223372036854775807, 5)
 	if err != nil {
 		t.Fatal(err)

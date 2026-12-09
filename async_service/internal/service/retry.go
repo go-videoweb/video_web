@@ -15,7 +15,7 @@ type RetryService struct {
 	deletion *biz.AccountDeletionRetryUsecase // 当前已登记的注销重试用例。
 }
 
-// NewRetryService 装配任务入口，正式消费仍等待下一步接入真实 RPC 后启用。
+// NewRetryService 装配任务入口，消息确认仍由传输层负责。
 func NewRetryService(deletion *biz.AccountDeletionRetryUsecase) *RetryService {
 	return &RetryService{deletion: deletion}
 }

@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -43,8 +42,8 @@ func TestStopCancelsStartup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tasks := service.NewRetryService(biz.NewAccountDeletionRetryUsecase(data.NewAccountDeletionRetryRepo()))
-	worker, err := NewRabbitMQServer(d, tasks, log.NewStdLogger(io.Discard))
+	tasks := service.NewRetryService(biz.NewAccountDeletionRetryUsecase(data.NewAccountDeletionRetryRepo(d), nil))
+	worker, err := NewRabbitMQServer(nil, d, tasks, log.NewStdLogger(io.Discard))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,6 +70,20 @@ func TestStopCancelsStartup(t *testing.T) {
 	}
 }
 
+// TestConfiguredRetryConcurrency 验证正式装配使用同一并发配置，非法上限在启动前被拒绝。
+func TestConfiguredRetryConcurrency(t *testing.T) {
+	tasks := service.NewRetryService(biz.NewAccountDeletionRetryUsecase(layeredRetryRepo(func(ctx context.Context, userID int64, retryCount uint32) error { return nil }), nil))
+	c := &conf.Bootstrap{Retry: &conf.Retry{MaxConcurrency: 3}}
+	w, err := NewRabbitMQServer(c, nil, tasks, log.NewStdLogger(io.Discard))
+	if err != nil || w.consumer.concurrency != 3 {
+		t.Fatal("正式装配没有使用配置中的并发上限", err)
+	}
+	c.Retry.MaxConcurrency = -1
+	if _, err := NewRabbitMQServer(c, nil, tasks, log.NewStdLogger(io.Discard)); err == nil {
+		t.Fatal("非法上限没有在启动前被拒绝")
+	}
+}
+
 // layeredRetryRepo 将测试结果作为业务仓储结果返回，用于验证完整分层调用链。
 type layeredRetryRepo func(ctx context.Context, userID int64, retryCount uint32) error
 
@@ -81,7 +94,7 @@ func (f layeredRetryRepo) RetryAccountDeletion(ctx context.Context, userID int64
 
 // TestLayeredRetryProcessing 验证 server 经 service/biz 到达仓储，失败时不确认消息。
 func TestLayeredRetryProcessing(t *testing.T) {
-	for _, mode := range []string{"success", "invalid", "business", "not_configured"} {
+	for _, mode := range []string{"success", "invalid", "business", "rpc_not_started"} {
 		t.Run(mode, func(t *testing.T) {
 			calls := 0
 			var repo biz.AccountDeletionRetryRepo = layeredRetryRepo(func(ctx context.Context, userID int64, retryCount uint32) error {
@@ -91,11 +104,11 @@ func TestLayeredRetryProcessing(t *testing.T) {
 				}
 				return nil
 			})
-			if mode == "not_configured" {
-				repo = data.NewAccountDeletionRetryRepo()
+			if mode == "rpc_not_started" {
+				repo = data.NewAccountDeletionRetryRepo(&data.Data{})
 			}
-			tasks := service.NewRetryService(biz.NewAccountDeletionRetryUsecase(repo))
-			worker, err := NewRabbitMQServer(nil, tasks, log.NewStdLogger(io.Discard))
+			tasks := service.NewRetryService(biz.NewAccountDeletionRetryUsecase(repo, nil))
+			worker, err := NewRabbitMQServer(nil, nil, tasks, log.NewStdLogger(io.Discard))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -116,9 +129,6 @@ func TestLayeredRetryProcessing(t *testing.T) {
 			}
 			if err == nil || calls != 0 || delivery.attempts.Load() != 0 {
 				t.Fatal("失败消息被外部执行或被确认", err)
-			}
-			if mode == "not_configured" && !errors.Is(err, biz.ErrAccountDeletionRetryNotConfigured) {
-				t.Fatal("未接入 RPC 被误报为成功", err)
 			}
 		})
 	}

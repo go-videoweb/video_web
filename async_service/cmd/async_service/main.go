@@ -30,7 +30,7 @@ var (
 // init 注册启动参数，默认从模块目录下的 configs 读取配置。
 func init() { flag.StringVar(&flagconf, "conf", "./configs", "配置文件或配置目录") }
 
-// newApp 使用 Kratos 管理后台连接，不开放空 RPC 端口或注册空服务实例。
+// newApp 使用 Kratos 管理后台消费及连接，不开放空 RPC 端口或注册空服务实例。
 func newApp(logger log.Logger, worker *server.RabbitMQServer) *kratos.App {
 	return kratos.New(
 		kratos.Name(Name),

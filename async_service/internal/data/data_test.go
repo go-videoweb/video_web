@@ -13,8 +13,12 @@ import (
 	"time"
 
 	"async_service/internal/conf"
+	"github.com/go-kratos/kratos/v2/registry"
 
 	amqp "github.com/rabbitmq/rabbitmq-amqp-go-client/pkg/rabbitmqamqp"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/connectivity"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/protobuf/types/known/durationpb"
 )
 
@@ -138,6 +142,17 @@ func TestDataLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	connection := &testRabbitConnection{}
+	var rpcConnection *grpc.ClientConn
+	identityDials := 0
+	d.dialIdentity = func(ctx context.Context, discovery registry.Discovery, timeout time.Duration) (*grpc.ClientConn, error) {
+		identityDials++
+		if timeout != 2*time.Minute {
+			t.Error("默认 RPC 超时不正确")
+		}
+		// NewClient 采用惰性连接，本测试不会向此地址发起网络请求。
+		rpcConnection, err = grpc.NewClient("passthrough:///unused", grpc.WithTransportCredentials(insecure.NewCredentials()))
+		return rpcConnection, err
+	}
 	dials := 0
 	d.dial = func(ctx context.Context, uri string, timeout time.Duration) (rabbitConnection, error) {
 		dials++
@@ -154,6 +169,9 @@ func TestDataLifecycle(t *testing.T) {
 	}
 	if dials != 1 {
 		t.Fatal("重复启动建立了额外连接")
+	}
+	if identityDials != 1 {
+		t.Fatal("重复启动建立了额外 RPC 客户端")
 	}
 	instances, err := d.Discovery.GetService(context.Background(), "videoweb.user.service")
 	if err != nil {
@@ -173,6 +191,9 @@ func TestDataLifecycle(t *testing.T) {
 	deadline, _ := ctx.Deadline()
 	if connection.closes != 1 || connection.deadline != deadline {
 		t.Fatal("关闭次数或截止时间不正确")
+	}
+	if rpcConnection.GetState() != connectivity.Shutdown {
+		t.Fatal("停止时未关闭 RPC 客户端")
 	}
 	if err := d.Start(context.Background()); err == nil {
 		t.Fatal("关闭后仍可重新启动")

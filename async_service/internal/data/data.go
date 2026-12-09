@@ -11,12 +11,14 @@ import (
 
 	"async_service/internal/conf"
 	"util/rabbitmq"
+	idv1 "vw_user/api/v1/identity"
 
 	"github.com/go-kratos/kratos/contrib/registry/consul/v2"
 	"github.com/go-kratos/kratos/v2/registry"
 	"github.com/google/wire"
 	consulAPI "github.com/hashicorp/consul/api"
 	rmq "github.com/rabbitmq/rabbitmq-amqp-go-client/pkg/rabbitmqamqp"
+	"google.golang.org/grpc"
 	"google.golang.org/protobuf/types/known/durationpb"
 )
 
@@ -36,15 +38,19 @@ type rabbitDialer func(ctx context.Context, uri string, timeout time.Duration) (
 
 // Data 管理本服务拥有的连接，旧数据库模型草稿不会在启动时建立连接。
 type Data struct {
-	Discovery registry.Discovery // 后续内部 RPC 使用的 Consul 服务发现。
-	consul    *consulAPI.Client  // 用于启动时检查 Consul 是否可访问。
-	transport *http.Transport    // 本实例拥有的 HTTP 连接池。
-	rabbitURI string             // 含凭据的 AMQP 地址，不能输出到日志。
-	timeout   time.Duration      // TCP 与 AMQP 握手总超时。
-	dial      rabbitDialer       // AMQP 连接边界。
-	mu        sync.Mutex         // 防止启动与停止并发修改连接。
-	rabbit    rabbitConnection   // 已成功建立的 AMQP 连接。
-	closed    bool               // 关闭后不允许迟到的 Start 再建立连接。
+	Discovery    registry.Discovery    // 注销续办客户端使用的 Consul 服务发现。
+	consul       *consulAPI.Client     // 用于启动时检查 Consul 是否可访问。
+	transport    *http.Transport       // 本实例拥有的 HTTP 连接池。
+	rabbitURI    string                // 含凭据的 AMQP 地址，不能输出到日志。
+	timeout      time.Duration         // TCP 与 AMQP 握手总超时。
+	dial         rabbitDialer          // AMQP 连接边界。
+	mu           sync.Mutex            // 防止启动与停止并发修改连接。
+	rabbit       rabbitConnection      // 已成功建立的 AMQP 连接。
+	closed       bool                  // 关闭后不允许迟到的 Start 再建立连接。
+	rpcTimeout   time.Duration         // 注销续办 RPC 的调用超时，不包含退避等待。
+	dialIdentity identityDialer        // 用户 RPC 连接创建边界。
+	identityConn *grpc.ClientConn      // 本实例拥有的用户 RPC 连接。
+	identity     accountDeletionClient // 在全部依赖就绪后对仓储开放的复用客户端。
 }
 
 // NewData 校验配置并构造客户端，不访问外部服务或读取旧数据库配置。
@@ -75,6 +81,10 @@ func NewData(c *conf.Bootstrap) (*Data, error) {
 	if err != nil {
 		return nil, fmt.Errorf("RabbitMQ 超时配置无效: %w", err)
 	}
+	rpcTimeout, err := configuredTimeout(c.GetRetry().GetRpcTimeout(), 2*time.Minute)
+	if err != nil {
+		return nil, fmt.Errorf("注销续办 RPC 超时配置无效: %w", err)
+	}
 	// 独立连接池避免关闭本实例时影响其他模块的默认 HTTP 客户端。
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	config := consulAPI.DefaultConfig()
@@ -87,16 +97,18 @@ func NewData(c *conf.Bootstrap) (*Data, error) {
 		return nil, errors.New("创建 Consul 客户端失败，请检查配置")
 	}
 	return &Data{
-		Discovery: consul.New(client, consul.WithHealthCheck(false)),
-		consul:    client,
-		transport: transport,
-		rabbitURI: uri,
-		timeout:   dialTimeout,
-		dial:      dialRabbit,
+		Discovery:    consul.New(client, consul.WithHealthCheck(false)),
+		consul:       client,
+		transport:    transport,
+		rabbitURI:    uri,
+		timeout:      dialTimeout,
+		dial:         dialRabbit,
+		rpcTimeout:   rpcTimeout,
+		dialIdentity: dialIdentityClient,
 	}, nil
 }
 
-// Start 检查 Consul 并建立 AMQP 连接，失败不会继续启动后续业务。
+// Start 检查 Consul，建立 AMQP 连接和复用的用户 RPC 客户端，失败时释放部分连接。
 func (d *Data) Start(ctx context.Context) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -124,24 +136,46 @@ func (d *Data) Start(ctx context.Context) error {
 		// 不拼接原始 URI 或服务端文本，避免错误中携带认证信息。
 		return errors.New("连接 RabbitMQ 失败，请检查地址、凭据、vhost 及超时配置")
 	}
+	identityConn, err := d.dialIdentity(ctx, d.Discovery, d.rpcTimeout)
+	if err != nil {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = connection.Close(closeCtx)
+		return errors.New("创建用户服务 RPC 客户端失败")
+	}
+	if err := ctx.Err(); err != nil {
+		_ = identityConn.Close()
+		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = connection.Close(closeCtx)
+		return err
+	}
 	d.rabbit = connection
+	d.identityConn = identityConn
+	d.identity = idv1.NewIdentityClient(identityConn)
 	return nil
 }
 
-// Close 释放 AMQP 和空闲 HTTP 连接，可在未启动、启动失败或重复停止时调用。
+// Close 释放用户 RPC、AMQP 和空闲 HTTP 连接，可在未启动、启动失败或重复停止时调用。
 func (d *Data) Close(ctx context.Context) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.closed = true
 	d.transport.CloseIdleConnections()
-	if d.rabbit == nil {
-		return nil
+	var identityErr, rabbitErr error
+	if d.identityConn != nil {
+		identityErr = d.identityConn.Close()
+		d.identityConn = nil
 	}
-	connection := d.rabbit
-	d.rabbit = nil
-	closeContext, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	return connection.Close(closeContext)
+	d.identity = nil
+	if d.rabbit != nil {
+		connection := d.rabbit
+		d.rabbit = nil
+		closeContext, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		rabbitErr = connection.Close(closeContext)
+	}
+	return errors.Join(identityErr, rabbitErr)
 }
 
 // configuredTimeout 读取可选时长，显式配置必须合法且大于零。

@@ -1,6 +1,6 @@
 # 异步服务
 
-当前仅接通 Kratos 生命周期、Consul 发现客户端和 RabbitMQ 连接。没有 HTTP/gRPC 监听端口，不注册空的 Consul 服务实例，也不声明队列、发送或消费重试消息。
+当前通过 Kratos 管理 RabbitMQ 消费生命周期，启动后订阅 `retry_queue1`，经 service/biz/data 处理消息，并通过 Consul 发现用户服务、调用注销续办 RPC。没有 HTTP/gRPC 监听端口，不注册空的 Consul 服务实例。
 
 ## 启动
 
@@ -12,11 +12,11 @@ go run ./cmd/async_service -conf ./configs/config.yaml
 
 集群内 Consul 地址通常为 `consul.infrastructure.svc.cluster.local:8500`，RabbitMQ 主机为 `rabbitmq.videoweb.svc.cluster.local`、端口 5672、vhost `video_web`，用户名和密码须与部署的 Secret 对应。当前使用官方 `rabbitmq-amqp-go-client v1.4.0`，通过 AMQP 1.0 明文连接 RabbitMQ 4.x，显式采用用户名/密码认证；仍使用既有 5672 端口，不需要增加 HTTP 管理端口依赖。客户端要求 Go 1.25 或更高版本，共享 util 的服务模块同步提高最低 Go 版本。
 
-启动时先请求 Consul 的 leader 状态，再连接 RabbitMQ；Consul 默认 HTTP 超时为 5 秒，RabbitMQ TCP 与 AMQP 握手总超时为 10 秒，可在示例中的对应字段调整。检查失败时启动失败并关闭资源，错误不打印消息连接的密码或完整 URI。Consul 检查只证明服务可访问，不代表已经发现了用户 RPC 实例。
+启动时先请求 Consul 的 leader 状态，再建立 RabbitMQ 和复用的用户 RPC 客户端，最后声明路由并启动一个订阅。Consul 默认 HTTP 超时为 5 秒，RabbitMQ TCP 与 AMQP 握手总超时为 10 秒。检查失败时启动失败并关闭资源，错误不打印消息连接的密码或完整 URI。Consul 检查只证明服务可访问，用户 RPC 是否可调用仍需实际发现实例并执行请求验证。
 
 追踪地址为空时不初始化追踪；需要时配置 `trace.endpoint`，复用本仓库 `util/monitor`。本服务不再依赖发布版 `vw_sharelib`。旧 DAL、缓存和索引占位文件本批保留，不会初始化 MySQL、Redis、MongoDB 或 Elasticsearch。
 
-正常关闭时释放 AMQP 与 HTTP 空闲连接，向 AMQP 关闭操作传入最长 5 秒的 context；SDK 底层 TCP 关闭仍有独立等待机制，此值不是完整关闭耗时的硬上限。重复停止安全。当前只做首次建连，显式关闭 SDK 的自动重连和拓扑恢复，不增加失败任务补投。
+正常关闭时先取消接收、退避等待和执行中的任务，待消费循环退出、订阅关闭后，再释放用户 RPC、AMQP 和 HTTP 空闲连接。向 AMQP 关闭操作传入最长 5 秒的 context；SDK 底层 TCP 关闭仍有独立等待机制，此值不是完整关闭耗时的硬上限。重复停止安全。显式关闭 SDK 的自动重连和拓扑恢复，不增加失败任务补投。
 
 ## 生成与验证
 
@@ -32,6 +32,8 @@ go build -mod=readonly ./...
 本批全模块测试及构建通过，另外覆盖了启动检查失败退出和服务关闭打断未完成握手。为使保留的 DAL 草稿可以编译，GORM 已对齐用户、视频服务的 v1.25.12，与既有 dbresolver v1.5.3 配套；没有生成 DAL 或访问数据库。
 
 ## 第二步：共享契约与用户服务生产者
+
+以下第二、三步和分层部分保留分批实现记录；当前已启用的消费流程见第四步。
 
 消息外壳定义在 `util/retrytask`，只包含 `version`、逻辑 `service`、`method` 和 `params`。注销参数为字符串形式的 `user_id` 及当前 `retry_count`（1 至 5）；不携带密码、token、IP 列表或延迟时间。
 
@@ -61,7 +63,7 @@ AMQP 1.0 调整后重新通过上述验证，另通过视频服务全模块构�
 
 ## 消息处理分层
 
-消息处理采用以下调用链，Wire 已装配各层，但正式启动仍不开启队列订阅：
+消息处理采用以下调用链，Wire 已装配各层，正式启动已启用队列订阅：
 
 ```text
 server.RetryConsumer.process
@@ -75,10 +77,31 @@ server.RetryConsumer.process
 | server | 接收消息、记录接收时刻、控制并发、管理取消和单条确认，不解析业务参数或决定退避策略。 |
 | service | 解析 JSON，检查版本、已登记服务和方法、参数类型与必填值、正数用户 ID 和轮次，转换为业务输入。 |
 | biz | 维护最多五轮的业务约束，从接收时刻计算退避，等待后调用仓储并返回本轮结果。 |
-| data | 实现 biz 定义的外部调用接口；当前明确返回“注销续办 RPC 尚未接入”，没有调用真实用户服务。 |
+| data | 实现 biz 定义的外部调用接口，复用经 Consul 发现的用户服务 gRPC 客户端。 |
 
 共享 `util/retrytask` 保留消息类型、生产者消息构造和追踪 ID；消费者的消息解析与初步校验已移入 service，业务重试上限由 biz 决定。AMQP delivery 和 Accept 不进入 service/biz。
 
-连接建立、停止和资源释放继续作为 server 的基础设施生命周期管理，直接使用 Data；不为这些初始化操作增加逐层转发方法。`RabbitMQServer` 只构造已连接 service 的调度器，仍不调用 OpenRetryConsumer 或 Run。实际 RPC 和业务结果分类留待下一步，未接入时不会伪报处理成功。
+连接建立、停止和资源释放继续作为 server 的基础设施生命周期管理，直接使用 Data；不为这些初始化操作增加逐层转发方法。`RabbitMQServer` 构造已连接 service 的调度器，启动时调用 OpenRetryConsumer 和 Run；实际 RPC 和业务结果分类见第四步。
 
 分层重构后，异步服务全模块测试与构建、公共消息和 RabbitMQ 定向测试通过。完整调用链测试覆盖成功确认、service 校验失败、biz 业务约束失败及真实 data 未接入实现返回错误；没有连接真实 RabbitMQ、业务数据库或调用用户服务 RPC。
+
+## 第四步：注销续办与正式消费
+
+正式入口已装配并启动 `server → service → biz → data → 用户服务 RPC`。`Start` 持续运行消费循环，消费、订阅初始化或关闭失败会返回 Kratos，使进程报告错误退出；不会在消息循环已经结束后仍伪报正常运行。用户服务已负责清理幂等、推进轮次、发送下一轮和写入状态 2，异步服务不再重复实现这些业务。
+
+- data 在运行期创建并复用一个用户服务 gRPC 连接，固定发现 `videoweb.user.service`，调用公开 proto 的 `RetryAccountDeletion`。每条消息只调用一次原始用户 ID 和轮次，不从消息构造任意 RPC 地址。
+- biz 保留原有五轮退避，按用户服务的主 reason 和元数据分类，处理完成才由 server 单条 `Accept`。
+- 取消期间保持消息未确认。进程重新启动后，重新交付的任务按原轮次重新计时；当前没有自动重连、Outbox 或补投扫描。
+
+| 用户服务返回结果 | 当前消息 |
+| --- | --- |
+| RPC 成功，包含用户已经不存在的幂等成功 | 确认。 |
+| `ACCOUNT_DELETION_RETRY_SCHEDULED`，且 `retry_scheduled=true`、`retry_count` 等于当前轮次加一 | 确认，下一轮由用户服务负责发布；第 5 轮不接受第 6 轮交接。 |
+| `ACCOUNT_DELETION_FAILED`，表示状态 2 已确认 | 确认，记录需要人工处理的日志。 |
+| 发布失败、失败状态写入失败、无效消息、无法识别的业务错误、调用或确认失败 | 保持未确认，停止本轮消费并报告错误。 |
+
+可配置 `retry.max_concurrency`（零值默认 500）和 `retry.rpc_timeout`（默认 120 秒）。接收额度与处理并发使用同一值；RPC 超时从实际调用起计算，不包含最长 1024 秒的退避等待。请求 context、客户端超时和用户服务的 `server.grpc.timeout` 中较短者会生效；用户服务示例目前为 10 秒，部署时应结合注销规模设置两端超时。
+
+运行前需准备用户服务可发现的 gRPC 实例，并为用户服务配置 `data.rabbit`，使其可以发布下一轮任务。仓库中异步服务只依赖用户服务的公开 API，通过本地 replace 引用，不直接访问用户业务表。运行配置仍由操作者自行设置，未修改被忽略的本机配置或其他分支的部署清单。
+
+本批通过异步服务全模块测试与构建，以及用户服务 biz/service 回归。新增测试使用本机临时 gRPC 服务、内存发现记录和消息桩，覆盖跨 RPC 参数与错误元数据、超时取消、下一轮交接、状态 2、状态写入及发布失败、运行错误退出和正常关闭顺序；未连接真实 RabbitMQ、Consul 或业务数据库执行端到端注销。用户文件相关回归首次在默认临时目录下失败，改用 D 盘隔离 TEMP/TMP/GOTMPDIR 后通过，未修改用户服务实现。

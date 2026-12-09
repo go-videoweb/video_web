@@ -10,6 +10,7 @@ message Bootstrap {
     Trace trace       = 2;
     Data data         = 3;
     Rabbit rabbit     = 4;
+    Retry retry       = 5; // 重试消费和注销续办 RPC 参数。
 }
 
 message Data {
@@ -78,4 +79,11 @@ message Rabbit {
     string vhost    = 5;
     // TCP 连接和 AMQP 握手的总超时；未配置时为 10 秒。
     google.protobuf.Duration dial_timeout = 6;
+}
+
+message Retry {
+    // 每个实例等待及执行中的任务上限，同时用作消费接收额度；零值默认 500。
+    int32 max_concurrency = 1;
+    // 仅限制实际 RPC 调用，不包含退避等待；未配置时为 2 分钟。
+    google.protobuf.Duration rpc_timeout = 2;
 }

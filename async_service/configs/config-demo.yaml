@@ -14,6 +14,11 @@ rabbit:
   vhost: video_web
   dial_timeout: 10s
 
+# 业务 RPC 通过 Consul 发现 videoweb.user.service，每条消息只调用一次当前轮次。
+retry:
+  max_concurrency: 500
+  rpc_timeout: 120s
+
 # 不需要链路追踪时保持空值，本批不依赖 Jaeger 才能启动。
 trace:
   endpoint: ''

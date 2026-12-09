@@ -39,6 +39,9 @@ func TestExampleConfig(t *testing.T) {
 	if bootstrap.GetTrace().GetEndpoint() != "" {
 		t.Fatal("示例不应强制依赖追踪服务")
 	}
+	if bootstrap.GetRetry().GetMaxConcurrency() != 500 || bootstrap.GetRetry().GetRpcTimeout().AsDuration() != 2*time.Minute {
+		t.Fatal("重试并发或 RPC 超时配置解码错误")
+	}
 }
 
 // TestWireAndStartupFailure 验证真实 Wire 装配、服务身份及依赖失败时 Kratos 能退出。
