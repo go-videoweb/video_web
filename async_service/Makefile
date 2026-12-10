@@ -58,7 +58,7 @@ generate:
 .PHONY: wire
 # wire
 wire:
-	cd ./cmd/vw_gateway && wire
+	cd ./cmd/async_service && wire
 
 .PHONY: all
 # generate all

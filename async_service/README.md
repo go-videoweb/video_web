@@ -27,6 +27,14 @@ go test -mod=readonly ./...
 go build -mod=readonly ./...
 ```
 
+构建和生成命令均从 `video_web_backend/async_service` 模块目录执行。单独生成 Wire 可运行：
+
+```sh
+wire ./cmd/async_service
+```
+
+`make wire` 也指向该目录，也可直接使用上述 Go/Wire 命令完成构建和生成。
+
 新增测试使用本地 HTTP/TCP 测试服务及内存连接桩，验证配置、服务发现、连接关闭和握手超时；不连接业务数据库或真实 RabbitMQ。真实环境启动、认证及退出仍需后续联调确认。
 
 本批全模块测试及构建通过，另外覆盖了启动检查失败退出和服务关闭打断未完成握手。为使保留的 DAL 草稿可以编译，GORM 已对齐用户、视频服务的 v1.25.12，与既有 dbresolver v1.5.3 配套；没有生成 DAL 或访问数据库。

@@ -80,3 +80,5 @@ require (
 replace util => ../util
 
 replace vw_user => ../vw_user
+
+replace vw_video => ../vw_video
