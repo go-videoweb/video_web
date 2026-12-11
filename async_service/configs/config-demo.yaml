@@ -1,0 +1,24 @@
+# 本机调试示例；集群地址可改为 consul.infrastructure.svc.cluster.local。
+registry:
+  consul:
+    address: 127.0.0.1:8500
+    scheme: http
+    timeout: 5s
+
+# 集群内 RabbitMQ 地址为 rabbitmq.videoweb.svc.cluster.local。
+rabbit:
+  host: 127.0.0.1
+  port: '5672'
+  username: videoweb
+  password: <YOUR_RABBITMQ_PASSWORD>
+  vhost: video_web
+  dial_timeout: 10s
+
+# 业务 RPC 通过 Consul 发现 videoweb.user.service，每条消息只调用一次当前轮次。
+retry:
+  max_concurrency: 500
+  rpc_timeout: 120s
+
+# 不需要链路追踪时保持空值，本批不依赖 Jaeger 才能启动。
+trace:
+  endpoint: ''

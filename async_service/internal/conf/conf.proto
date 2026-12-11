@@ -1,0 +1,89 @@
+syntax = "proto3";
+package kratos.api;
+
+option go_package = "async_service/internal/conf;conf";
+
+import "google/protobuf/duration.proto";
+
+message Bootstrap {
+    Registry registry = 1;
+    Trace trace       = 2;
+    Data data         = 3;
+    Rabbit rabbit     = 4;
+    Retry retry       = 5; // 重试消费和注销续办 RPC 参数。
+}
+
+message Data {
+    message Mysql {
+        string host     = 1;
+        string port     = 2;
+        string user     = 3;
+        string password = 4;
+        string database = 5;
+        int32 max_idle  = 6;
+        int32 max_open  = 7;
+        int32 log_level = 8;
+    }
+    message RedisCluster {
+        string host                            = 1;
+        repeated string port                   = 2;
+        string password                        = 3;
+        google.protobuf.Duration dial_timeout  = 4;
+        google.protobuf.Duration read_timeout  = 5;
+        google.protobuf.Duration write_timeout = 6;
+        google.protobuf.Duration pool_timeout  = 7;
+        int32 pool_size                        = 8;
+        int32 max_retries                      = 9;
+        int32 min_idle_conns                   = 10;
+    }
+    message Mongo {
+        string host                           = 1;
+        string port                           = 2;
+        string db                             = 3;
+        string username                       = 4;
+        string password                       = 5;
+        int32 max_open                        = 6;
+        google.protobuf.Duration conn_timeout = 7;
+    }
+    message ElasticSearch {
+        repeated string addr = 1;
+        string username      = 2;
+        string password      = 3;
+        bytes ca_certs       = 4;
+    }
+    Mysql mysql                 = 1;
+    RedisCluster redis_cluster  = 2;
+    Mongo mongo                 = 3;
+    ElasticSearch elasticsearch = 4;
+}
+
+message Registry {
+    message Consul {
+        string address = 1;
+        string scheme  = 2;
+        // Consul HTTP 请求超时；未配置时为 5 秒。
+        google.protobuf.Duration timeout = 3;
+    }
+    Consul consul = 1;
+}
+
+message Trace {
+    string endpoint = 1;
+}
+
+message Rabbit {
+    string host     = 1;
+    string port     = 2;
+    string username = 3;
+    string password = 4;
+    string vhost    = 5;
+    // TCP 连接和 AMQP 握手的总超时；未配置时为 10 秒。
+    google.protobuf.Duration dial_timeout = 6;
+}
+
+message Retry {
+    // 每个实例等待及执行中的任务上限，同时用作消费接收额度；零值默认 500。
+    int32 max_concurrency = 1;
+    // 仅限制实际 RPC 调用，不包含退避等待；未配置时为 2 分钟。
+    google.protobuf.Duration rpc_timeout = 2;
+}

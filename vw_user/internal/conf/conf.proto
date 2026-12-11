@@ -28,6 +28,15 @@ message Server {
 }
 
 message Data {
+    // 注销重试生产者的连接配置，不影响业务层的消息发送接口。
+    message Rabbit {
+        string host = 1; // RabbitMQ 主机名或 IP。
+        string port = 2; // AMQP 端口。
+        string username = 3; // 认证用户名。
+        string password = 4; // 认证密码。
+        string vhost = 5; // 消息所属虚拟主机。
+        google.protobuf.Duration dial_timeout = 6; // 初始化总超时，默认 10 秒。
+    }
     message Mysql {
         string host     = 1;
         string port     = 2;
@@ -52,6 +61,7 @@ message Data {
     }
     Mysql mysql                = 1;
     RedisCluster redis_cluster = 2;
+    Rabbit rabbit = 4; // 省略时保持未配置发送器，不建立 RabbitMQ 连接。
 }
 
 message Trace {

@@ -29,6 +29,14 @@ data:
     dial_timeout: 1s
     read_timeout: 1s
     write_timeout: 1s
+  # 配置此项后用户服务启动时建立生产者连接；本机配置需要自行同步。
+  rabbit:
+    host: 127.0.0.1 # 集群内可用 rabbitmq.videoweb.svc.cluster.local。
+    port: '5672'
+    username: videoweb
+    password: <YOUR_RABBITMQ_PASSWORD>
+    vhost: video_web
+    dial_timeout: 10s
 registry:
   consul:
     address: 127.0.0.1:8500
