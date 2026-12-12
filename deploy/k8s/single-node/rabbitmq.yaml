@@ -17,7 +17,7 @@ data:
     log.console = true
     log.file = false
 ---
-# 固定稳定节点名与 cookie；仅部署消息中间件，不接通尚未实现的异步业务。
+# 固定稳定节点名与 cookie；注销重试消费者由 async-service.yaml 单独部署。
 # 数据仅保留在当前 Pod 的磁盘型 emptyDir；Pod 重建会清空，不创建 PVC。
 apiVersion: "v1"
 kind: "Service"

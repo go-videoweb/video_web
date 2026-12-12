@@ -16,4 +16,5 @@ resources:
   - "vw-user.yaml"
   - "vw-video.yaml"
   - "vw-gateway.yaml"
+  - "async-service.yaml"
   - "03-network-policy.yaml"

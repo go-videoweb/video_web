@@ -8,6 +8,8 @@
 !vw_video/**
 !vw_gateway/
 !vw_gateway/**
+!async_service/
+!async_service/**
 !resources/
 !resources/default/
 !resources/default/avatar.jpg

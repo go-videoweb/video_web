@@ -38,7 +38,7 @@
 
 基础设施放在公共命名空间，并不意味着可以直接覆盖已有服务。本套默认创建项目使用的实例，不自动接管集群现有 MySQL、Milvus、MinIO 等。若已有同名 Service、StatefulSet、Secret 或 PVC，先决定复用或改名，停止应用对应文件。复用时同时调整应用配置中的地址、账号、数据库和网络策略，不执行本套首次初始化 Job；不同命名空间无法直接引用对方的 Secret 或 PVC。
 
-`async_service` 的 Wire 和消费骨架尚未完成，因此不创建其 Deployment；评论在 `vw_video` 中，不创建独立评论服务。部署 RabbitMQ 和 ES 不代表索引同步或搜索接口已实现。
+本目录聚合清单暂不创建 `async_service` Deployment；已实现的注销重试消费者部署在 [single-node/](single-node/README.md)，共用本目录的镜像构建文件。评论在 `vw_video` 中，不创建独立评论服务。部署 RabbitMQ 和 ES 不代表索引同步或搜索接口已实现。
 
 ## 节点、存储与容量
 
@@ -67,7 +67,7 @@ kubectl -n videoweb get statefulset,deployment,service,secret,pvc
 
 ## 构建与分发应用镜像
 
-不要使用三个服务目录下的历史 Dockerfile。新 Dockerfile 从后端根目录复制兄弟模块以满足本地 `replace`，使用 Go 1.23.12，运行镜像包含 ffmpeg/ffprobe。保留编译时 `/workspace` 源码路径，不加 `-trimpath`，以适配现有 `runtime.Caller` 资源定位；媒体卷挂载到 `/workspace/resources`。独立 Dockerfile.dockerignore 排除本机配置、资源视频和已知未交付草稿，不修改原根忽略规则。
+不要使用三个服务目录下的历史 Dockerfile。新 Dockerfile 从后端根目录复制兄弟模块以满足本地 `replace`，使用 Go 1.26.8，运行镜像包含 ffmpeg/ffprobe。保留编译时 `/workspace` 源码路径，不加 `-trimpath`，以适配现有 `runtime.Caller` 资源定位；媒体卷挂载到 `/workspace/resources`。独立 Dockerfile.dockerignore 排除本机配置、资源视频和已知未交付草稿，不修改原根忽略规则。共用镜像现在也支持 `SERVICE=async_service`，对应 Deployment 与配置见 [single-node/README.md](single-node/README.md)，父目录聚合清单暂不部署异步服务。
 
 先核对节点架构。以下以所有工作节点均为 amd64 为例：
 
@@ -207,7 +207,7 @@ kubectl -n videoweb exec rabbitmq-0 -- rabbitmqctl list_permissions -p video_web
 
 本轮面向新实例的配置整理，不自动迁移旧消息；已有 `infrastructure` 实例及其 PVC、Secret 不会自动迁入 `videoweb`，原命名空间的 PVC 也不能直接跨命名空间挂载。已有 4.1 数据的实例须先备份并按官方支持的升级路径和 feature flags 要求处理，不能直接将修改镜像标签视为已完成升级。配置以 `subPath` 挂载，变更后需重新应用选定文件并重建 Pod 才生效；学习方案的 `emptyDir` 数据会随之丢失。
 
-单节点不提供高可用，持久卷也不能代替备份；消息保留还依赖应用声明持久队列、持久化消息和发送确认。`async_service` 及注销重试消费不在本轮接入范围。
+单节点不提供高可用，持久卷也不能代替备份；消息保留还依赖应用声明持久队列、持久化消息和发送确认。注销重试消费的接入配置见 [single-node/README.md](single-node/README.md)。
 
 ## 网络访问与日常维护
 

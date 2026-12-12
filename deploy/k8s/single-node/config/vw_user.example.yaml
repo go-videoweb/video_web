@@ -2,6 +2,14 @@
 server:
   grpc: {addr: "0.0.0.0:9001", timeout: 120s}
 data:
+  # 注销失败时发布重试任务；与 async_service 和 rabbitmq-auth 使用相同凭据。
+  rabbit:
+    host: rabbitmq.videoweb.svc.cluster.local
+    port: "5672"
+    username: videoweb
+    password: CHANGE_ME_RABBITMQ
+    vhost: video_web
+    dial_timeout: 10s
   mysql:
     host: mysql.infrastructure.svc.cluster.local
     port: "3306"

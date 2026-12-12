@@ -113,12 +113,14 @@ def main():
     for name in ("vw-gateway", "vw-user", "vw-video"):
         secrets[name + "-config"] = {"config.yaml"}
         secret_namespaces[name + "-config"] = "videoweb"
+    secrets["async-service-config"] = {"config.yaml"}
+    secret_namespaces["async-service-config"] = "videoweb"
     config_maps = {doc["metadata"]["name"] for doc in documents if doc["kind"] == "ConfigMap"}
     workloads = [doc for doc in documents if doc["kind"] in ("Deployment", "StatefulSet", "Job")]
     scripts = []
     # RabbitMQ 与业务服务共用 videoweb；其他中间件仍在 infrastructure。
     videoweb_names = {
-        "videoweb-internal", "rabbitmq", "rabbitmq-headless", "rabbitmq-config",
+        "videoweb-internal", "rabbitmq", "rabbitmq-headless", "rabbitmq-config", "async-service",
     }
     for doc in documents:
         name = doc["metadata"]["name"]
@@ -188,6 +190,20 @@ def main():
     require(configs["vw_gateway"]["dtm"]["dtm_config"]["target"] == "discovery:///dtm", "Registered DTM service name")
     require(configs["vw_user"]["data"]["mongo"]["host"].startswith("videoweb:CHANGE_ME_MONGO_APP@"), "Existing user Mongo URI contract")
     require(configs["vw_video"]["data"]["mongo"]["username"] == "videoweb", "Video Mongo credentials")
+    # 异步服务不需要数据库或监听端口，只通过 RabbitMQ 和 Consul 调用注销续办 RPC。
+    worker_config = load_documents(ROOT / "config" / "async_service.example.yaml")[0]
+    configs["async_service"] = worker_config
+    require(worker_config["registry"]["consul"]["address"] == configs["vw_user"]["registry"]["consul"]["address"], "Async Consul config")
+    require(worker_config["rabbit"] == configs["vw_user"]["data"]["rabbit"], "Retry producer/consumer connection mismatch")
+    require(worker_config["rabbit"]["host"] == "rabbitmq.videoweb.svc.cluster.local", "Async RabbitMQ address")
+    require(worker_config["rabbit"]["password"] == next(doc for doc in secret_documents if doc["metadata"]["name"] == "rabbitmq-auth")["stringData"]["password"], "Retry RabbitMQ credentials")
+    require(worker_config["retry"] == {"max_concurrency": 500, "rpc_timeout": "120s"}, "Async retry settings")
+    worker = next(doc for doc in workloads if doc["metadata"]["name"] == "async-service")
+    require(worker["spec"]["strategy"]["type"] == "Recreate", "Async update strategy")
+    container = worker["spec"]["template"]["spec"]["containers"][0]
+    require(container["image"] == "videoweb/async_service:k3s", "Async image")
+    require(container["args"] == ["-conf", "/etc/videoweb/config.yaml"], "Async config path")
+    require(not container.get("ports"), "Async has no listening ports")
     if args.shell:
         for script in scripts:
             run_check([args.shell, "-n"], script)
