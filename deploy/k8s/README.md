@@ -67,7 +67,7 @@ kubectl -n videoweb get statefulset,deployment,service,secret,pvc
 
 ## 构建与分发应用镜像
 
-不要使用三个服务目录下的历史 Dockerfile。新 Dockerfile 从后端根目录复制兄弟模块以满足本地 `replace`，使用 Go 1.26.8，运行镜像包含 ffmpeg/ffprobe。保留编译时 `/workspace` 源码路径，不加 `-trimpath`，以适配现有 `runtime.Caller` 资源定位；媒体卷挂载到 `/workspace/resources`。独立 Dockerfile.dockerignore 排除本机配置、资源视频和已知未交付草稿，不修改原根忽略规则。共用镜像现在也支持 `SERVICE=async_service`，对应 Deployment 与配置见 [single-node/README.md](single-node/README.md)，父目录聚合清单暂不部署异步服务。
+不要使用三个服务目录下的历史 Dockerfile。新 Dockerfile 从后端根目录复制兄弟模块以满足本地 `replace`，使用 `golang:1.25-bookworm`，运行镜像包含 ffmpeg/ffprobe。保留编译时 `/workspace` 源码路径，不加 `-trimpath`，以适配现有 `runtime.Caller` 资源定位；媒体卷挂载到 `/workspace/resources`。独立 Dockerfile.dockerignore 排除本机配置、资源视频和测试文件，已纳入正式代码的常量及 ES 模型参与构建，不修改原根忽略规则。共用镜像现在也支持 `SERVICE=async_service`，对应 Deployment 与配置见 [single-node/README.md](single-node/README.md)，父目录聚合清单暂不部署异步服务。
 
 先核对节点架构。以下以所有工作节点均为 amd64 为例：
 

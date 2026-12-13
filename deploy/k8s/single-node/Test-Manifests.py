@@ -188,8 +188,10 @@ def main():
         require(config["trace"]["endpoint"] == "http://jaeger.infrastructure.svc.cluster.local:14268/api/traces", f"Tracing config: {name}")
     require("dtm_config" in configs["vw_gateway"]["dtm"], "Nested DTM protobuf config")
     require(configs["vw_gateway"]["dtm"]["dtm_config"]["target"] == "discovery:///dtm", "Registered DTM service name")
-    require(configs["vw_user"]["data"]["mongo"]["host"].startswith("videoweb:CHANGE_ME_MONGO_APP@"), "Existing user Mongo URI contract")
-    require(configs["vw_video"]["data"]["mongo"]["username"] == "videoweb", "Video Mongo credentials")
+    for name in ("vw_user", "vw_video"):
+        mysql = configs[name]["data"]["mysql"]
+        require(mysql["database"] == "videoweb", f"Unified MySQL database: {name}")
+        require(mysql["host"] == "mysql.infrastructure.svc.cluster.local" and mysql["port"] == "3306", f"MySQL endpoint: {name}")
     # 异步服务不需要数据库或监听端口，只通过 RabbitMQ 和 Consul 调用注销续办 RPC。
     worker_config = load_documents(ROOT / "config" / "async_service.example.yaml")[0]
     configs["async_service"] = worker_config

@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | `mysql.yaml` | 1 | infrastructure，业务数据库 |
 | `redis.yaml`、`redis-init.yaml` | 1，无副本 | infrastructure，单个节点承载全部槽 |
-| `mongodb.yaml`、`mongodb-init.yaml` | 1 | infrastructure，单成员 rs0 |
+| `mongodb.yaml`、`mongodb-init.yaml` | 可选 1 | infrastructure，单成员 rs0，不在默认聚合清单中 |
 | `consul.yaml` | 1 | infrastructure，服务发现，未配置 ACL/TLS |
 | `dtm.yaml` | 1 | infrastructure，BoltDB 事务协调 |
 | `jaeger.yaml` | 1 | infrastructure，内存追踪数据 |
@@ -25,7 +25,7 @@
 
 Redis **不是 standalone 协议**：现有 Go 应用使用 `redis.ClusterClient`，因此保留 `--cluster-enabled yes`，仅启动 redis-0，并由 `redis-single-init` 将 0 到 16383 全部槽分配给它。没有其他 Redis 成员、没有主从复制、没有自动故障转移；不是将原六节点集群直接缩容到一节点，也不自动迁移旧槽和数据。初始化只接受单成员的全空槽或完整槽状态，发现旧多成员/部分槽状态即报错，不执行 reset。
 
-MongoDB 沿用原配置的单成员 rs0 和 keyfile 认证，不创建额外副本，不进行跨节点复制。其他基础设施在原 k8s 方案中也已是单实例，本方案继续保持一个 Pod。`async_service` 已接通注销重试消费，本目录新增其 Deployment，不新增独立评论服务。当前业务代码已移除 MongoDB 访问，本次保留原部署资源。
+当前用户和视频服务已移除 MongoDB 访问，默认聚合清单和业务启动流程均不部署或等待 MongoDB。原 MongoDB 清单保留为可选实验资源，仍采用单成员 rs0 和 keyfile 认证。其他基础设施在原 k8s 方案中也已是单实例，本方案继续保持一个 Pod。`async_service` 已接通注销重试消费，本目录包含其 Deployment，不新增独立评论服务。
 
 ## 临时数据边界
 
@@ -33,9 +33,9 @@ MongoDB 沿用原配置的单成员 rs0 和 keyfile 认证，不创建额外副�
 
 各 Pod 的 `/workspace/resources` 不共享，即使它们在同一节点。用户服务存放头像，视频服务存放视频/封面/DASH，网关通过现有流式 RPC 将下载内容落到自己的临时目录；不新增静态文件服务。媒体 Pod 独立重建后，数据库可能仍引用已丢失的文件。默认头像由各业务 Pod 的 initContainer 从镜像补齐。
 
-数据卷上限：MySQL/MongoDB/ES 各 10 GiB，Redis/Consul/DTM 各 1 GiB，RabbitMQ 2 GiB；网关 resources 5 GiB、用户 resources 2 GiB、视频 resources 20 GiB，各业务 tmp 1 GiB。默认磁盘介质，不使用 `medium: Memory`。sizeLimit 不预留磁盘，也不是调度器的 ephemeral-storage requests；节点磁盘压力仍可能触发驱逐，需监控实际 kubelet 数据目录所在文件系统的余量。
+数据卷上限：MySQL/ES 各 10 GiB，Redis/Consul/DTM 各 1 GiB，RabbitMQ 2 GiB；网关 resources 5 GiB、用户 resources 2 GiB、视频 resources 20 GiB，三个 HTTP/gRPC 业务服务的 tmp 各 1 GiB，异步服务 tmp 256 MiB。可选 MongoDB 数据卷为 10 GiB。默认磁盘介质，不使用 `medium: Memory`。sizeLimit 不预留磁盘，也不是调度器的 ephemeral-storage requests；节点磁盘压力仍可能触发驱逐，需监控实际 kubelet 数据目录所在文件系统的余量。
 
-常驻容器 requests 合计 CPU 1950m、内存 4032 MiB，memory limits 合计 9728 MiB，不含初始化 Job、系统组件及其他项目。所有工作负载仍调度到 `workload=heavy` 工作节点，无需把全部服务放到同一个物理节点。单节点减少了副本开销，但不提供高可用，也不保证消除网络或磁盘超时。
+默认常驻容器 requests 合计 CPU 1750m、内存 3776 MiB，memory limits 合计 8960 MiB，不含可选 MongoDB、初始化容器/Job、系统组件及其他项目。所有工作负载仍调度到 `workload=heavy` 工作节点，无需把全部服务放到同一个物理节点。单节点减少了副本开销，但不提供高可用，也不保证消除网络或磁盘超时。
 
 RabbitMQ 现使用 `rabbitmq:4.4.1-management`，使用 `videoweb` 命名空间，保留 `rabbitmq-auth` Secret 名称、`videoweb` 账号与 `video_web` vhost。其配置、连接参数和检查命令见[父目录 RabbitMQ 说明](../README.md#rabbitmq-单节点配置)。本目录继续使用 2 GiB `emptyDir`，没有引入 PVC 或集群；账号数据、队列和消息会随 Pod 重建丢失。新增的 `rabbitmq-config` 与工作负载位于同一清单，已被现有 Kustomize 引用。
 
@@ -43,7 +43,7 @@ RabbitMQ 现使用 `rabbitmq:4.4.1-management`，使用 `videoweb` 命名空间�
 
 若已有原方案运行，先停止业务写入并备份需要保留的数据库、媒体、消息及 DTM 状态，检查目标 context、同名资源及旧 StatefulSet 的 PVC 保留策略。父目录和本目录的资源不能混用。
 
-从 `volumeClaimTemplates` 切到 emptyDir 通常不能原地更新 StatefulSet。由操作者有选择地停止并重建本项目的 MySQL、Redis、MongoDB、Consul、DTM、RabbitMQ、ES StatefulSet，再应用本目录文件；Redis 旧六节点数据不能靠改 replicas=1 自动转换。不要使用整命名空间删除、`replace --force` 或 prune 来批量迁移。
+从 `volumeClaimTemplates` 切到 emptyDir 通常不能原地更新 StatefulSet。由操作者有选择地停止并重建本项目需要切换的 MySQL、Redis、Consul、DTM、RabbitMQ、ES StatefulSet，再应用本目录文件；Redis 旧六节点数据不能靠改 replicas=1 自动转换。已有 MongoDB 不因移出默认聚合清单而自动删除，不必为了启动业务迁移它。不要使用整命名空间删除、`replace --force` 或 prune 来批量迁移。
 
 原 PVC/PV、StorageClass 和 Longhorn 不会因为新清单不再引用而自动删除，本次也没有清理它们。确认备份和新环境后另行决定旧资源的清理范围，不影响其他项目。切换后需重新初始化、导入 schema/演示数据、设置 Kibana 账号及导入所需媒体。
 
@@ -53,13 +53,13 @@ RabbitMQ 现使用 `rabbitmq:4.4.1-management`，使用 `videoweb` 命名空间�
 
 在本目录被忽略的 `local/` 中准备：
 
-- 从 `secrets.example.yaml` 准备 `local/secrets.yaml`，替换所有凭据占位符。
+- 从 `secrets.example.yaml` 准备 `local/secrets.yaml`，省略可选的 `mongodb-auth` 文档，替换其余凭据占位符。
 - 从 `config/*.example.yaml` 准备 `local/vw_user.yaml`、`local/vw_video.yaml`、`local/vw_gateway.yaml`、`local/async_service.yaml`，替换全部 CHANGE_ME，填写最终 JWT、SMTP 与数据库密码。
 - 准备 `local/tls.key`、`local/tls.crt`、`local/ca.crt`，不要提交私钥。
 
-现有应用配置中的基础设施地址使用 `*.infrastructure.svc.cluster.local`；用户服务生产者和异步消费者使用 `rabbitmq.videoweb.svc.cluster.local`。MySQL 应用密码仅用字母、数字、下划线或连字符；MongoDB 密码推荐独立随机十六进制字符串，用户服务 mongo.host 内的密码和视频服务 username/password 必须与 mongodb-auth 一致。Kratos 不会对 YAML 做环境变量替换。
+现有应用配置中的基础设施地址使用 `*.infrastructure.svc.cluster.local`；用户服务生产者和异步消费者使用 `rabbitmq.videoweb.svc.cluster.local`。MySQL 应用密码仅用字母、数字、下划线或连字符，用户和视频服务均连接同一实例的 `videoweb` 库。Kratos 不会对 YAML 做环境变量替换。
 
-MongoDB keyfile 使用 `openssl rand -base64 756` 的完整输出，不是登录密码。ES 证书由同一 CA 签发，使用未加密私钥，支持服务端及节点间 TLS；SAN 包含 localhost、elasticsearch、elasticsearch.infrastructure.svc、elasticsearch.infrastructure.svc.cluster.local 和 elasticsearch-0.elasticsearch-headless.infrastructure.svc.cluster.local。不关闭证书校验；更详细的凭据约束见父目录说明。
+ES 证书由同一 CA 签发，使用未加密私钥，支持服务端及节点间 TLS；SAN 包含 localhost、elasticsearch、elasticsearch.infrastructure.svc、elasticsearch.infrastructure.svc.cluster.local 和 elasticsearch-0.elasticsearch-headless.infrastructure.svc.cluster.local。不关闭证书校验；更详细的证书约束见父目录说明。
 
 由操作者在确认目标集群后创建真实 Secret，不应用示例文件：
 
@@ -77,7 +77,7 @@ create 仅适用于首次创建，已有资源先核对归属和凭据，不盲�
 
 ## 异步注销重试服务
 
-共用 Dockerfile 已支持第四个服务，构建工具链为 Go 1.26.8，满足当前模块最低 Go 1.25 的要求。从后端根目录构建并按父目录说明分发镜像：
+共用 Dockerfile 已支持第四个服务，构建镜像使用 `golang:1.25-bookworm`，与当前模块声明的 Go 1.25 系列一致。从后端根目录构建并按父目录说明分发镜像：
 
 ```sh
 docker build --platform linux/amd64 -f deploy/k8s/images/Dockerfile --build-arg SERVICE=async_service -t videoweb/async_service:k3s .
@@ -96,7 +96,7 @@ kubectl -n videoweb logs deployment/async-service --tail=100
 kubectl -n videoweb exec rabbitmq-0 -- rabbitmqctl list_queues -p video_web name consumers messages_ready messages_unacknowledged
 ```
 
-合并进来的三份业务配置仍有旧数据库名、MongoDB 和 Redis 配置，MySQL 初始化也沿用旧库名；本次只补齐异步接入，不能把它们当作已对齐当前业务代码的完整部署配置。首次业务启动前仍需单独核对。
+用户和视频配置已统一使用 `videoweb`，并移除旧 MongoDB 字段；Redis 保留当前代码需要的 Cluster 协议。分享用的 `service.public_site_origin` 按用户要求暂未补充，分享功能仍需后续配置实际前端地址。
 
 ## 首次启动
 
@@ -109,21 +109,17 @@ kubectl apply -f deploy/k8s/single-node/jaeger.yaml
 kubectl apply -f deploy/k8s/single-node/dtm.yaml
 kubectl apply -f deploy/k8s/single-node/mysql.yaml
 kubectl apply -f deploy/k8s/single-node/redis.yaml
-kubectl apply -f deploy/k8s/single-node/mongodb.yaml
 kubectl apply -f deploy/k8s/single-node/rabbitmq.yaml
 kubectl apply -f deploy/k8s/single-node/redis-init.yaml
-kubectl apply -f deploy/k8s/single-node/mongodb-init.yaml
 kubectl -n infrastructure wait --for=condition=complete job/redis-single-init --timeout=900s
-kubectl -n infrastructure wait --for=condition=complete job/mongodb-single-rs-init --timeout=900s
 kubectl -n infrastructure rollout status statefulset/mysql --timeout=600s
-kubectl -n infrastructure rollout status statefulset/mongodb --timeout=600s
 kubectl -n infrastructure rollout status statefulset/consul --timeout=600s
 kubectl -n infrastructure rollout status statefulset/dtm --timeout=600s
 ```
 
-MongoDB 成为 primary 后才 Ready，必须先运行初始化 Job，不能先等 Ready 再初始化。Redis PING 不代表槽已就绪，必须等待 Job 完成。两个 Job 使用新名称，避免直接沿用原方案已完成的初始化记录；它们不会破坏旧集群，遇到非预期成员会失败并等待人工处理。
+Redis PING 不代表槽已就绪，必须等待 `redis-single-init` 完成。该 Job 仅初始化新单成员节点，遇到旧多成员或部分槽状态会失败并等待人工处理。
 
-MySQL 仅创建 vw_user、vw_video、dtm_barrier 数据库和应用账号，不创建业务表。启动应用前，导入审查过的业务 schema、种子数据及当前 SDK 所需的 dtm_barrier.barrier 表；不自动运行 GORM Gen、AutoMigrate 或实验测试。
+MySQL 仅创建 `videoweb`、`dtm_barrier` 数据库和应用账号，不再创建或授权旧 `vw_user`、`vw_video` 库，也不创建业务表。启动应用前，导入审查过的业务 schema、种子数据及当前 SDK 所需的 `dtm_barrier.barrier` 表；不自动运行 GORM Gen、AutoMigrate 或实验测试。初始化脚本仅对空数据目录生效，已有实例须单独核对库、账号授权和数据，不会因重新 apply 自动迁移或删除旧库。
 
 然后启动 ES，交互设置 kibana_system 密码，与 Secret 中 kibana-password 保持一致，再启动 Kibana：
 
@@ -153,12 +149,16 @@ kubectl -n videoweb port-forward service/vw-gateway 8001:8001
 
 应用固定 Consul ID，保持单副本 Recreate；DTM 通过 discovery:///dtm 发现，CONSUL_HTTP_ADDR 指向 infrastructure 中的 Consul。网络策略放行业务到基础设施，以及 Consul 健康检查和 DTM 回调；所有 Service 为 ClusterIP，默认不对外暴露管理界面。TCP Ready 不等于业务成功，需要另行联调注册登录、上传、播放和 Saga。
 
+## 可选 MongoDB
+
+仅需要独立 MongoDB 实验环境时，准备 `mongodb-auth` Secret 的管理员密码、应用密码及 keyfile（`openssl rand -base64 756` 的完整输出），再单独应用 `mongodb.yaml` 和 `mongodb-init.yaml`。必须先运行初始化 Job，再等待 MongoDB 成为 primary/Ready。用户、视频和异步服务均不依赖这一流程；离线脚本不再校验业务 MongoDB 配置契约。
+
 ## Pod 重建恢复
 
 镜像升级或 rollout restart 会重建 Pod 并丢失对应数据。数据库记录、媒体和事务状态可能不再一致，不能承诺自动恢复。
 
 - MySQL：重新导入业务 schema、barrier 表和演示数据。
-- Redis/MongoDB：新空数据 Pod 需要重新分配槽或初始化 rs0，已完成的 Job 不会自动重跑。先保留日志并确认节点全新且无其他成员，再有选择地删除对应 Job 对象并重新应用本目录的 init 文件；不删除数据 Pod、命名空间或 PVC 代替修复。
+- Redis：新空数据 Pod 需要重新分配槽，已完成的 Job 不会自动重跑。先保留日志并确认节点全新且无其他成员，再有选择地删除对应 Job 对象并重新应用 `redis-init.yaml`；不删除数据 Pod、命名空间或 PVC 代替修复。可选 MongoDB 如已部署，重建后的 rs0 初始化同样需人工处理。
 - Consul：检查用户、视频及 DTM 注册，必要时依次重启业务服务，同时接受业务 Pod 媒体数据丢失。
 - ES/Kibana：恢复所需索引和对象，重新设置 kibana_system 密码。RabbitMQ 消息/队列、DTM 未完成事务也会随各自 Pod 重建丢失。
 - 用户/视频：按需重新导入对应媒体文件，或重建匹配的演示数据，不能把缺失媒体当作接口完整可用。
@@ -179,9 +179,11 @@ python deploy/k8s/single-node/test_manifests.py
 
 2026-12-06 RabbitMQ 整合后重新通过 Kustomize、引用及配置检查和官方 v1.35 OpenAPI 结构校验：16 个清单、40 个资源、14 个工作负载、3 份应用配置；10 项现有存储/单节点回归通过。RabbitMQ 及其 Secret 已统一为 `videoweb`，仍无持久卷或集群。内嵌 shell 未修改，本轮未重复完成 `bash -n`，没有连接集群或部署服务。
 
-## 参考
-
 2026-12-12 新增异步注销重试部署后，通过 Kustomize、Secret 引用、生产者/消费者配置契约和官方 v1.35 OpenAPI 离线检查：17 份清单、41 个资源、15 个工作负载、4 份应用配置；现有 10 项回归通过。未构建镜像、连接集群或执行真实消息联调；本轮未执行 shell 语法检查。
+
+2026-12-12 后续配置同步：构建镜像改为 Go 1.25，移除已纳入正式源码的两个 const.go 及 ES 模型的构建排除规则；默认部署移出可选 MongoDB，MySQL 初始化和两个业务配置统一为 `videoweb`，保留最新异步服务接线。Kustomize、引用与官方 v1.35 OpenAPI 检查通过，覆盖 15 份清单、36 个资源、13 个工作负载、4 份配置；12 项离线回归通过。12 段内嵌 shell 已收集但本轮未运行语法检查；未构建镜像、修改真实配置、连接集群或执行数据库初始化。父目录原多节点方案的数据库与 MongoDB 清单未作同步，应使用本目录的配置和启动说明。
+
+## 参考
 
 - [Kubernetes emptyDir](https://kubernetes.io/docs/concepts/storage/volumes/#emptydir)
 - [Kubernetes StatefulSet](https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/)

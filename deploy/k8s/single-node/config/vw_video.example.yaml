@@ -7,7 +7,7 @@ data:
     port: "3306"
     user: videoweb
     password: CHANGE_ME_MYSQL_APP
-    database: vw_video
+    database: videoweb
     max_idle: 5
     max_open: 30
     log_level: 2
@@ -22,14 +22,6 @@ data:
     pool_size: 20
     min_idle_conns: 2
     max_retries: 3
-  mongo:
-    host: mongodb.infrastructure.svc.cluster.local
-    username: videoweb
-    port: "27017"
-    db: video_web
-    password: CHANGE_ME_MONGO_APP
-    max_open: 30
-    conn_timeout: 10s
 registry:
   consul:
     address: consul.infrastructure.svc.cluster.local:8500

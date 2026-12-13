@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # 从后端仓库根目录构建，保留 /workspace 源码路径供 runtime.Caller 定位资源。
-FROM --platform=$BUILDPLATFORM golang:1.26.8-bookworm AS builder
+FROM --platform=$BUILDPLATFORM golang:1.25-bookworm AS builder
 ARG SERVICE
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64

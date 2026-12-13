@@ -84,7 +84,7 @@ class EphemeralStorageTests(unittest.TestCase):
                 CHECKS.validate_ephemeral_storage(document)
 
     def test_single_node_protocol_contracts(self):
-        """Redis 保留 Cluster 协议且只分配一个节点，MongoDB 保留单成员 rs0。"""
+        """Redis 保留 Cluster 协议且只分配一个节点。"""
         redis = next(doc for doc in CHECKS.load_documents(ROOT / "redis.yaml") if doc["kind"] == "StatefulSet")
         command = redis["spec"]["template"]["spec"]["containers"][0]["command"][2]
         self.assertIn("--cluster-enabled yes", command)
@@ -95,11 +95,30 @@ class EphemeralStorageTests(unittest.TestCase):
         self.assertIn("cluster_known_nodes:1", script)
         self.assertNotIn("--cluster create", script)
         self.assertNotIn("CLUSTER RESET", script.upper())
-        mongodb = next(doc for doc in CHECKS.load_documents(ROOT / "mongodb.yaml") if doc["kind"] == "StatefulSet")
-        args = mongodb["spec"]["template"]["spec"]["containers"][0]["args"]
-        self.assertEqual(args[args.index("--replSet") + 1], "rs0")
-        mongo_init = CHECKS.load_documents(ROOT / "mongodb-init.yaml")[0]
-        self.assertEqual(mongo_init["metadata"]["name"], "mongodb-single-rs-init")
+
+    def test_default_deployment_does_not_require_mongodb(self):
+        """默认部署及业务配置不依赖 MongoDB，可选清单仍保留供单独使用。"""
+        resources = CHECKS.load_documents(ROOT / "kustomization.yaml")[0]["resources"]
+        self.assertNotIn("mongodb.yaml", resources)
+        self.assertNotIn("mongodb-init.yaml", resources)
+        for name in ("vw_user", "vw_video"):
+            config = CHECKS.load_documents(ROOT / "config" / f"{name}.example.yaml")[0]
+            self.assertNotIn("mongo", config["data"])
+
+    def test_mysql_bootstrap_matches_application_database(self):
+        """初始化与两个服务共用 videoweb，并单独保留 DTM 屏障库授权。"""
+        bootstrap = next(doc for doc in CHECKS.load_documents(ROOT / "mysql.yaml") if doc["kind"] == "ConfigMap")
+        script = bootstrap["data"]["01-databases.sh"]
+        for database in ("videoweb", "dtm_barrier"):
+            self.assertIn(f"CREATE DATABASE IF NOT EXISTS {database} CHARACTER SET utf8mb4;", script)
+            self.assertIn(f"GRANT ALL ON {database}.* TO 'videoweb'@'%';", script)
+        for database in ("vw_user", "vw_video"):
+            self.assertNotIn(f"CREATE DATABASE IF NOT EXISTS {database} ", script)
+            self.assertNotIn(f"GRANT ALL ON {database}.*", script)
+        configs = [CHECKS.load_documents(ROOT / "config" / f"{name}.example.yaml")[0] for name in ("vw_user", "vw_video")]
+        for config in configs:
+            self.assertEqual(config["data"]["mysql"]["database"], "videoweb")
+        self.assertEqual(configs[0]["data"]["mysql"], configs[1]["data"]["mysql"])
 
 
 if __name__ == "__main__":

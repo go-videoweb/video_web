@@ -5,8 +5,6 @@ resources:
   - "mysql.yaml"
   - "redis.yaml"
   - "redis-init.yaml"
-  - "mongodb.yaml"
-  - "mongodb-init.yaml"
   - "consul.yaml"
   - "dtm.yaml"
   - "jaeger.yaml"
