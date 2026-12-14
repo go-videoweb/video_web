@@ -74,4 +74,5 @@ const (
 	SegmentPathUnsupported                  // SEGMENT_PATH_UNSUPPORTED
 	ErrorEncodingFailed                     // ERROR_ENCODING_FAILED
 	EmailCodeCacheFailed                    // EMAIL_CODE_CACHE_FAILED
+	SessionUserNotFound                     // SESSION_USER_NOT_FOUND
 )

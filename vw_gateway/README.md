@@ -1,5 +1,17 @@
 # Kratos Project Template
 
+## 当前登录账号与用户资料查询的错误码
+
+网关业务错误以 HTTP 200 返回，客户端读取响应体的 `code`。
+
+| 业务码 | 含义 | 客户端处理 |
+| --- | --- | --- |
+| `3136 / SESSION_USER_NOT_FOUND` | 网关校验会话时确认当前账号已不存在 | 清理当前会话 |
+| `4148 / USER_NOT_FOUND` | 用户资料查询的目标不存在或不可对外查看 | 展示用户不可用，保留浏览者会话 |
+| `4149 / USER_ACCOUNT_UNAVAILABLE` | 当前账号正在注销或已不可用 | 清理当前会话并提示账号不可用 |
+
+`3136` 也适用于允许匿名访问的视频详情，但仅在凭证通过校验后检查当前账号时返回。凭证本身无效时沿用游客访问规则，数据库或 RPC 故障沿用原错误处理。
+
 ## Install Kratos
 ```
 go install github.com/go-kratos/kratos/cmd/kratos/v2@latest
