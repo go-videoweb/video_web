@@ -7,6 +7,13 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+# 应用名与带编号的示例文件分开，避免文件排序约定改变应用及 Secret 名称。
+APP_CONFIG_FILES = {
+    "vw_user": "20-vw_user.example.yaml",
+    "vw_video": "21-vw_video.example.yaml",
+    "vw_gateway": "22-vw_gateway.example.yaml",
+    "async_service": "23-async_service.example.yaml",
+}
 sys.path.insert(0, str(ROOT.parent / ".tools"))
 sys.path.insert(0, str(ROOT / ".tools"))
 import yaml
@@ -75,6 +82,29 @@ def validate_ephemeral_storage(document):
     require(expected <= mounted, f"Unmounted data emptyDir: {name}")
 
 
+def validate_worker_placement(document):
+    """校验工作节点硬限制和软偏好，防止将备用节点排除或绕过调度器。"""
+    if document["kind"] not in ("Deployment", "StatefulSet", "Job"):
+        return
+    name = document["metadata"]["name"]
+    pod = document["spec"]["template"]["spec"]
+    require(pod.get("nodeSelector") == {"workload": "heavy"}, f"Worker placement: {name}")
+    require("nodeName" not in pod, f"Pinned node: {name}")
+    expected = {
+        "nodeAffinity": {
+            "preferredDuringSchedulingIgnoredDuringExecution": [{
+                "weight": 100,
+                "preference": {"matchExpressions": [{
+                    "key": "videoweb.io/preferred-worker",
+                    "operator": "In",
+                    "values": ["true"],
+                }]},
+            }],
+        },
+    }
+    require(pod.get("affinity") == expected, f"Preferred worker placement: {name}")
+
+
 def main():
     """检查引用、调度、临时卷、配置契约和可选 shell 语法，输出检查数量。"""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -91,6 +121,7 @@ def main():
     require(set(identities) == {(doc["kind"], doc["metadata"].get("namespace"), doc["metadata"]["name"]) for doc in rendered}, "Kustomize namespace/resource mismatch")
     for document in documents + rendered:
         validate_ephemeral_storage(document)
+        validate_worker_placement(document)
     if args.schema:
         from jsonschema import Draft4Validator
 
@@ -101,11 +132,11 @@ def main():
             for key, definition in definitions.items()
             for gvk in definition.get("x-kubernetes-group-version-kind", [])
         }
-        for doc in rendered + load_documents(ROOT / "secrets.example.yaml"):
+        for doc in rendered + load_documents(ROOT / "01-secrets.example.yaml"):
             group, version = doc["apiVersion"].split("/") if "/" in doc["apiVersion"] else ("", doc["apiVersion"])
             key = kinds[(group, version, doc["kind"])]
             Draft4Validator({"$ref": "#/definitions/" + key, "definitions": definitions}).validate(doc)
-    secret_documents = load_documents(ROOT / "secrets.example.yaml")
+    secret_documents = load_documents(ROOT / "01-secrets.example.yaml")
     secrets = {doc["metadata"]["name"]: set(doc["stringData"]) for doc in secret_documents}
     secret_namespaces = {doc["metadata"]["name"]: doc["metadata"]["namespace"] for doc in secret_documents}
     secrets.update({"elasticsearch-tls": {"tls.key", "tls.crt", "ca.crt"}})
@@ -144,7 +175,6 @@ def main():
         name = doc["metadata"]["name"]
         spec = doc["spec"]
         pod = spec["template"]["spec"]
-        require(pod.get("nodeSelector") == {"workload": "heavy"}, f"Worker placement: {name}")
         require(pod.get("automountServiceAccountToken") is False, f"Unnecessary API token: {name}")
         require(not pod.get("hostNetwork") and not pod.get("hostPID"), f"Host namespace: {name}")
         if name.startswith("vw-"):
@@ -180,7 +210,7 @@ def main():
                 command = container.get(key, {}).get("exec", {}).get("command", [])
                 if command[:2] == ["sh", "-ec"]:
                     scripts.append(command[2])
-    configs = {name: load_documents(ROOT / "config" / f"{name}.example.yaml")[0] for name in ("vw_gateway", "vw_user", "vw_video")}
+    configs = {name: load_documents(ROOT / "config" / APP_CONFIG_FILES[name])[0] for name in ("vw_gateway", "vw_user", "vw_video")}
     for name, config in configs.items():
         redis = config["data"]["redis_cluster"]
         require(redis["host"] == "redis-0.redis-headless.infrastructure.svc.cluster.local" and redis["port"] == ["6379"], f"Redis client contract: {name}")
@@ -193,7 +223,7 @@ def main():
         require(mysql["database"] == "videoweb", f"Unified MySQL database: {name}")
         require(mysql["host"] == "mysql.infrastructure.svc.cluster.local" and mysql["port"] == "3306", f"MySQL endpoint: {name}")
     # 异步服务不需要数据库或监听端口，只通过 RabbitMQ 和 Consul 调用注销续办 RPC。
-    worker_config = load_documents(ROOT / "config" / "async_service.example.yaml")[0]
+    worker_config = load_documents(ROOT / "config" / APP_CONFIG_FILES["async_service"])[0]
     configs["async_service"] = worker_config
     require(worker_config["registry"]["consul"]["address"] == configs["vw_user"]["registry"]["consul"]["address"], "Async Consul config")
     require(worker_config["rabbit"] == configs["vw_user"]["data"]["rabbit"], "Retry producer/consumer connection mismatch")

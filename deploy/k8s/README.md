@@ -187,7 +187,7 @@ kubectl -n videoweb rollout status deployment/vw-gateway --timeout=600s
 本轮直接整合到已有 `rabbitmq.yaml`，不再使用独立的 `deploy/rabbitmq/` 或 `videoweb-mq` 命名空间。既有 Kustomize 已引用此文件，无需增加另一套入口：
 
 - RabbitMQ 资源及 `rabbitmq-auth` Secret 统一放在 `videoweb`，沿用 `app.kubernetes.io/part-of=videoweb` 标签。现有 `videoweb-internal` NetworkPolicy 已允许同命名空间带该标签的业务 Pod 访问，无需额外开放入站。
-- 用户名仍为 `videoweb`，vhost 为 `video_web`，密码和 Erlang cookie 从 `videoweb/rabbitmq-auth` Secret 读取。按选定方案的 `secrets.example.yaml` 准备本地凭据，原先仅存在于 `infrastructure` 的 Secret 不能直接引用。
+- 用户名仍为 `videoweb`，vhost 为 `video_web`，密码和 Erlang cookie 从 `videoweb/rabbitmq-auth` Secret 读取。按选定方案的凭据示例准备本地 Secret：本目录为 `secrets.example.yaml`，单节点为 `single-node/01-secrets.example.yaml`。原先仅存在于 `infrastructure` 的 Secret 不能直接引用。
 - `rabbitmq-config` ConfigMap 与工作负载放在同一文件，设置内存告警 1 GiB、磁盘余量告警 512 MB、控制台日志以及 guest 仅限本机访问。
 - RabbitMQ 请求 500m CPU、1 GiB 内存，上限 2 CPU、2 GiB 内存。原方案继续使用 2 GiB Longhorn PVC；`single-node` 学习方案仍使用 2 GiB 磁盘型 `emptyDir`，Pod 重建会丢失消息及账号数据。
 - 稳定节点名、两个 Service、现有探针及账号初始化方式保持一致。不要直接增加 replicas 来组建集群；Secret 更新也不会自动修改已有账号密码。

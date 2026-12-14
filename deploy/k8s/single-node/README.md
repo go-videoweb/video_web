@@ -6,22 +6,47 @@
 
 以下命令均从 `video_web_backend/` 执行。本次只生成和离线校验配置，不连接集群、启动服务、构建镜像、迁移数据或删除旧资源。
 
+## 文件命名
+
+本目录的资源清单与 `config/` 配置示例统一使用两位数字前缀：`00` 为命名空间，`01` 为凭据示例，`02` 为网络策略，`10` 至 `18` 为基础设施，`20` 至 `23` 为业务服务，`90` 至 `91` 为可选 MongoDB。业务配置示例使用与服务相同的编号，例如 `20-vw-user.yaml` 对应 `config/20-vw_user.example.yaml`。
+
+`kustomization.yaml` 保留 Kustomize 识别的约定名称。编号用于文件列表排序，不建立 Kubernetes 就绪依赖；首次启动仍按下文分阶段操作，不能按数字顺序一次性应用全部 YAML。`01-secrets.example.yaml` 和 `config/` 示例不在聚合清单中；真实的 `local/` 文件名、Secret 名称、资源名称及命名空间不因重命名而改变。父目录原多节点方案不参与本轮文件重命名。
+
 ## 服务与协议
 
 | 文件 | 节点数 | 命名空间与用途 |
 | --- | --- | --- |
-| `mysql.yaml` | 1 | infrastructure，业务数据库 |
-| `redis.yaml`、`redis-init.yaml` | 1，无副本 | infrastructure，单个节点承载全部槽 |
-| `mongodb.yaml`、`mongodb-init.yaml` | 可选 1 | infrastructure，单成员 rs0，不在默认聚合清单中 |
-| `consul.yaml` | 1 | infrastructure，服务发现，未配置 ACL/TLS |
-| `dtm.yaml` | 1 | infrastructure，BoltDB 事务协调 |
-| `jaeger.yaml` | 1 | infrastructure，内存追踪数据 |
-| `rabbitmq.yaml` | 1 | videoweb，RabbitMQ 4.4.1、配置及管理界面 |
-| `elasticsearch.yaml` | 1 | infrastructure，ES 认证及 TLS |
-| `kibana.yaml` | 1 | infrastructure，ES 管理界面 |
-| `vw-user.yaml`、`vw-video.yaml`、`vw-gateway.yaml` | 各 1 | videoweb，业务服务 |
-| `async-service.yaml` | 1 | videoweb，注销重试消费者，无 HTTP/gRPC 监听端口 |
-| `00-namespace.yaml`、`03-network-policy.yaml` | 不适用 | 命名空间和项目 Pod 入站策略 |
+| `10-mysql.yaml` | 1 | infrastructure，业务数据库 |
+| `11-redis.yaml`、`12-redis-init.yaml` | 1，无副本 | infrastructure，单个节点承载全部槽 |
+| `90-mongodb.yaml`、`91-mongodb-init.yaml` | 可选 1 | infrastructure，单成员 rs0，不在默认聚合清单中 |
+| `13-consul.yaml` | 1 | infrastructure，服务发现，未配置 ACL/TLS |
+| `14-dtm.yaml` | 1 | infrastructure，BoltDB 事务协调 |
+| `15-jaeger.yaml` | 1 | infrastructure，内存追踪数据 |
+| `16-rabbitmq.yaml` | 1 | videoweb，RabbitMQ 4.4.1、配置及管理界面 |
+| `17-elasticsearch.yaml` | 1 | infrastructure，ES 认证及 TLS |
+| `18-kibana.yaml` | 1 | infrastructure，ES 管理界面 |
+| `20-vw-user.yaml`、`21-vw-video.yaml`、`22-vw-gateway.yaml` | 各 1 | videoweb，业务服务 |
+| `23-async-service.yaml` | 1 | videoweb，注销重试消费者，无 HTTP/gRPC 监听端口 |
+| `00-namespace.yaml`、`02-network-policy.yaml` | 不适用 | 命名空间和项目 Pod 入站策略 |
+
+## 网络策略与 Gateway API
+
+`02-network-policy.yaml` 的 `NetworkPolicy` 控制 Pod 的三/四层访问范围；`policyTypes: [Ingress]` 中的 `Ingress` 是入站方向，不是 `kind: Ingress`。Kubernetes Ingress API 已冻结新功能并推荐新入口使用 Gateway API，这不影响 NetworkPolicy 的用途。
+
+当前两个策略的目标和来源如下；每个来源之间是 OR，同一来源内的命名空间与 Pod 选择器是 AND：
+
+| 目标 Pod | 允许来源 |
+| --- | --- |
+| `videoweb` 中带 `app.kubernetes.io/part-of=videoweb` 的 Pod | 同命名空间带同标签的 Pod；或 `infrastructure` 中 `app.kubernetes.io/name` 为 `consul`/`dtm` 的 Pod |
+| `infrastructure` 中带 `app.kubernetes.io/part-of=videoweb` 的 Pod | 同命名空间带同标签的 Pod；或 `videoweb` 中带同标签的 Pod |
+
+来源选择器仅使用 `podSelector` 时局限于策略所在命名空间。当前规则未写 `ports`，会允许匹配来源访问全部端口；只控制入站，没有在此限制 DNS、SMTP 等出站流量。多个 NetworkPolicy 的允许规则取并集，需要支持 NetworkPolicy 的 CNI 才会实际执行，不能只凭 YAML 已创建认定隔离生效。
+
+公网入口可以另加 Gateway API：`GatewayClass` 选择已安装的控制器，`Gateway` 配置监听和 TLS，`HTTPRoute` 将域名及路径转发给 Service。这些对象与 NetworkPolicy 配合使用；本目录目前未创建 Ingress、Gateway 或 HTTPRoute，也没有安装 Gateway 控制器。
+
+本项目后续可采用“浏览器 -> Gateway -> 前端 Service -> 前端 Nginx /api/ -> vw-gateway”的同域入口；也可将 `/api/` 单独路由到网关 Service。接入时需按所选控制器的数据平面 Pod 所在命名空间及标签精确放行目标端口，跨命名空间引用后端时按需配置 `ReferenceGrant`。现有前端 Pod 只有 `app=videoweb-frontend` 标签，不会自动匹配本策略的项目标签；入口接通时应单独配置前端到网关 HTTP 8001 的权限，不能假定 HTTPRoute 会绕过 NetworkPolicy。
+
+控制器类型、入口地址、域名与证书确定后再添加入口资源。本轮仅补充网络字段说明和文件命名，未改变现有网络放行范围。
 
 Redis **不是 standalone 协议**：现有 Go 应用使用 `redis.ClusterClient`，因此保留 `--cluster-enabled yes`，仅启动 redis-0，并由 `redis-single-init` 将 0 到 16383 全部槽分配给它。没有其他 Redis 成员、没有主从复制、没有自动故障转移；不是将原六节点集群直接缩容到一节点，也不自动迁移旧槽和数据。初始化只接受单成员的全空槽或完整槽状态，发现旧多成员/部分槽状态即报错，不执行 reset。
 
@@ -35,7 +60,23 @@ Redis **不是 standalone 协议**：现有 Go 应用使用 `redis.ClusterClient
 
 数据卷上限：MySQL/ES 各 10 GiB，Redis/Consul/DTM 各 1 GiB，RabbitMQ 2 GiB；网关 resources 5 GiB、用户 resources 2 GiB、视频 resources 20 GiB，三个 HTTP/gRPC 业务服务的 tmp 各 1 GiB，异步服务 tmp 256 MiB。可选 MongoDB 数据卷为 10 GiB。默认磁盘介质，不使用 `medium: Memory`。sizeLimit 不预留磁盘，也不是调度器的 ephemeral-storage requests；节点磁盘压力仍可能触发驱逐，需监控实际 kubelet 数据目录所在文件系统的余量。
 
-默认常驻容器 requests 合计 CPU 1750m、内存 3776 MiB，memory limits 合计 8960 MiB，不含可选 MongoDB、初始化容器/Job、系统组件及其他项目。所有工作负载仍调度到 `workload=heavy` 工作节点，无需把全部服务放到同一个物理节点。单节点减少了副本开销，但不提供高可用，也不保证消除网络或磁盘超时。
+默认常驻容器 requests 合计 CPU 1750m、内存 3776 MiB，memory limits 合计 8960 MiB，不含可选 MongoDB、初始化容器/Job、系统组件及其他项目。所有工作负载只选择 `workload=heavy` 节点，并以权重 100 优先选择带 `videoweb.io/preferred-worker=true` 标签的节点，无需把全部服务放到同一个物理节点。单节点减少了副本开销，但不提供高可用，也不保证消除网络或磁盘超时。
+
+## 工作节点调度
+
+目标环境为已有的一主两从 k3s 集群，两个工作节点都已设置 `workload=heavy`。默认清单和可选 MongoDB 清单中的 Deployment、StatefulSet、初始化 Job 均保留这一硬条件，并增加 `preferredDuringSchedulingIgnoredDuringExecution` 节点亲和，匹配 `videoweb.io/preferred-worker=true`。配置不包含具体节点名；由操作者在集群中为希望优先使用的工作节点添加该标签。
+
+该规则是权重 100 的软偏好，仍受节点可用性、资源、污点及其他调度评分影响，不能保证全部 Pod 都落在目标节点。目标节点不满足条件时，调度器仍可使用另一个符合要求的工作节点；没有节点带偏好标签时，所有符合条件的 heavy 节点按其他调度规则评分；多个节点带标签时，它们获得相同的偏好加分。未增加 `nodeName` 或主机名硬限制。
+
+部署前将下面的 `worker-name` 替换为实际目标工作节点名，再执行标签设置和核对；这是操作者命令，本次没有自动执行：
+
+```sh
+PREFERRED_NODE=worker-name
+kubectl label node "$PREFERRED_NODE" videoweb.io/preferred-worker=true --overwrite
+kubectl get nodes -L workload,videoweb.io/preferred-worker
+```
+
+以后切换优先节点时，给新目标设置该标签，并移除旧目标的同名标签即可，无需修改清单中的节点名。标签改变及亲和规则都不会主动搬迁已运行的 Pod。修改现有工作负载的 Pod 模板可能触发重建，当前 `emptyDir` 数据随之丢失；已完成 Job 的模板不能直接原地更新。已有实例应另行核对更新范围，本次没有连接集群或触发重建。
 
 RabbitMQ 现使用 `rabbitmq:4.4.1-management`，使用 `videoweb` 命名空间，保留 `rabbitmq-auth` Secret 名称、`videoweb` 账号与 `video_web` vhost。其配置、连接参数和检查命令见[父目录 RabbitMQ 说明](../README.md#rabbitmq-单节点配置)。本目录继续使用 2 GiB `emptyDir`，没有引入 PVC 或集群；账号数据、队列和消息会随 Pod 重建丢失。新增的 `rabbitmq-config` 与工作负载位于同一清单，已被现有 Kustomize 引用。
 
@@ -53,8 +94,8 @@ RabbitMQ 现使用 `rabbitmq:4.4.1-management`，使用 `videoweb` 命名空间�
 
 在本目录被忽略的 `local/` 中准备：
 
-- 从 `secrets.example.yaml` 准备 `local/secrets.yaml`，省略可选的 `mongodb-auth` 文档，替换其余凭据占位符。
-- 从 `config/*.example.yaml` 准备 `local/vw_user.yaml`、`local/vw_video.yaml`、`local/vw_gateway.yaml`、`local/async_service.yaml`，替换全部 CHANGE_ME，填写最终 JWT、SMTP 与数据库密码。
+- 从 `01-secrets.example.yaml` 准备 `local/secrets.yaml`，省略可选的 `mongodb-auth` 文档，替换其余凭据占位符。
+- 将 `config/20-vw_user.example.yaml`、`config/21-vw_video.example.yaml`、`config/22-vw_gateway.example.yaml`、`config/23-async_service.example.yaml` 分别复制为 `local/vw_user.yaml`、`local/vw_video.yaml`、`local/vw_gateway.yaml`、`local/async_service.yaml`，替换全部 CHANGE_ME，填写最终 JWT、SMTP 与数据库密码。
 - 准备 `local/tls.key`、`local/tls.crt`、`local/ca.crt`，不要提交私钥。
 
 现有应用配置中的基础设施地址使用 `*.infrastructure.svc.cluster.local`；用户服务生产者和异步消费者使用 `rabbitmq.videoweb.svc.cluster.local`。MySQL 应用密码仅用字母、数字、下划线或连字符，用户和视频服务均连接同一实例的 `videoweb` 库。Kratos 不会对 YAML 做环境变量替换。
@@ -83,7 +124,7 @@ create 仅适用于首次创建，已有资源先核对归属和凭据，不盲�
 docker build --platform linux/amd64 -f deploy/k8s/images/Dockerfile --build-arg SERVICE=async_service -t videoweb/async_service:k3s .
 ```
 
-`config/async_service.example.yaml` 使用集群内 Consul、RabbitMQ 和 Jaeger 地址，不连接 MySQL、Redis、MongoDB 或 ES。其 `rabbit` 与用户配置的 `data.rabbit` 及 `rabbitmq-auth` 必须使用相同账号、密码、vhost。已有用户配置 Secret 需补上 `data.rabbit` 并重启用户服务，才能发送注销重试消息。用户配置原有 RPC 超时为 120 秒，与消费者 `retry.rpc_timeout` 保持一致。
+`config/23-async_service.example.yaml` 使用集群内 Consul、RabbitMQ 和 Jaeger 地址，不连接 MySQL、Redis、MongoDB 或 ES。其 `rabbit` 与用户配置的 `data.rabbit` 及 `rabbitmq-auth` 必须使用相同账号、密码、vhost。已有用户配置 Secret 需补上 `data.rabbit` 并重启用户服务，才能发送注销重试消息。用户配置原有 RPC 超时为 120 秒，与消费者 `retry.rpc_timeout` 保持一致。
 
 默认最多同时等待或执行 500 条任务；从消息接收时刻开始按 64、128、256、512、1024 秒退避，自动重试最多 5 次。Direct 交换机 `retry_exchange`、队列 `retry_queue1` 和绑定键 `retry_queue` 由应用声明，无需手工预建。
 
@@ -103,14 +144,14 @@ kubectl -n videoweb exec rabbitmq-0 -- rabbitmqctl list_queues -p video_web name
 先准备基础设施：
 
 ```sh
-kubectl apply -f deploy/k8s/single-node/03-network-policy.yaml
-kubectl apply -f deploy/k8s/single-node/consul.yaml
-kubectl apply -f deploy/k8s/single-node/jaeger.yaml
-kubectl apply -f deploy/k8s/single-node/dtm.yaml
-kubectl apply -f deploy/k8s/single-node/mysql.yaml
-kubectl apply -f deploy/k8s/single-node/redis.yaml
-kubectl apply -f deploy/k8s/single-node/rabbitmq.yaml
-kubectl apply -f deploy/k8s/single-node/redis-init.yaml
+kubectl apply -f deploy/k8s/single-node/02-network-policy.yaml
+kubectl apply -f deploy/k8s/single-node/13-consul.yaml
+kubectl apply -f deploy/k8s/single-node/15-jaeger.yaml
+kubectl apply -f deploy/k8s/single-node/14-dtm.yaml
+kubectl apply -f deploy/k8s/single-node/10-mysql.yaml
+kubectl apply -f deploy/k8s/single-node/11-redis.yaml
+kubectl apply -f deploy/k8s/single-node/16-rabbitmq.yaml
+kubectl apply -f deploy/k8s/single-node/12-redis-init.yaml
 kubectl -n infrastructure wait --for=condition=complete job/redis-single-init --timeout=900s
 kubectl -n infrastructure rollout status statefulset/mysql --timeout=600s
 kubectl -n infrastructure rollout status statefulset/consul --timeout=600s
@@ -121,13 +162,15 @@ Redis PING 不代表槽已就绪，必须等待 `redis-single-init` 完成。该
 
 MySQL 仅创建 `videoweb`、`dtm_barrier` 数据库和应用账号，不再创建或授权旧 `vw_user`、`vw_video` 库，也不创建业务表。启动应用前，导入审查过的业务 schema、种子数据及当前 SDK 所需的 `dtm_barrier.barrier` 表；不自动运行 GORM Gen、AutoMigrate 或实验测试。初始化脚本仅对空数据目录生效，已有实例须单独核对库、账号授权和数据，不会因重新 apply 自动迁移或删除旧库。
 
+本次部署采用全新数据库，不迁移本机旧数据或媒体。需要准备与当前代码匹配的完整建表脚本及必要种子数据；仓库中针对旧库的增量迁移不能直接作为空库初始化脚本批量执行。表结构和屏障表尚未因此自动创建。
+
 然后启动 ES，交互设置 kibana_system 密码，与 Secret 中 kibana-password 保持一致，再启动 Kibana：
 
 ```sh
-kubectl apply -f deploy/k8s/single-node/elasticsearch.yaml
+kubectl apply -f deploy/k8s/single-node/17-elasticsearch.yaml
 kubectl -n infrastructure rollout status statefulset/elasticsearch --timeout=900s
 kubectl -n infrastructure exec -it elasticsearch-0 -- bin/elasticsearch-reset-password -u kibana_system -i
-kubectl apply -f deploy/k8s/single-node/kibana.yaml
+kubectl apply -f deploy/k8s/single-node/18-kibana.yaml
 kubectl -n infrastructure rollout status deployment/kibana --timeout=600s
 ```
 
@@ -136,13 +179,13 @@ ES 关闭 mmap 以避免自动改主机 sysctl；允许 yellow 不代表存在�
 确认基础设施、schema 和镜像均已准备，再依次启动业务：
 
 ```sh
-kubectl apply -f deploy/k8s/single-node/vw-user.yaml
+kubectl apply -f deploy/k8s/single-node/20-vw-user.yaml
 kubectl -n videoweb rollout status deployment/vw-user --timeout=600s
-kubectl apply -f deploy/k8s/single-node/vw-video.yaml
+kubectl apply -f deploy/k8s/single-node/21-vw-video.yaml
 kubectl -n videoweb rollout status deployment/vw-video --timeout=600s
-kubectl apply -f deploy/k8s/single-node/vw-gateway.yaml
+kubectl apply -f deploy/k8s/single-node/22-vw-gateway.yaml
 kubectl -n videoweb rollout status deployment/vw-gateway --timeout=600s
-kubectl apply -f deploy/k8s/single-node/async-service.yaml
+kubectl apply -f deploy/k8s/single-node/23-async-service.yaml
 kubectl -n videoweb rollout status deployment/async-service --timeout=600s
 kubectl -n videoweb port-forward service/vw-gateway 8001:8001
 ```
@@ -151,14 +194,14 @@ kubectl -n videoweb port-forward service/vw-gateway 8001:8001
 
 ## 可选 MongoDB
 
-仅需要独立 MongoDB 实验环境时，准备 `mongodb-auth` Secret 的管理员密码、应用密码及 keyfile（`openssl rand -base64 756` 的完整输出），再单独应用 `mongodb.yaml` 和 `mongodb-init.yaml`。必须先运行初始化 Job，再等待 MongoDB 成为 primary/Ready。用户、视频和异步服务均不依赖这一流程；离线脚本不再校验业务 MongoDB 配置契约。
+仅需要独立 MongoDB 实验环境时，准备 `mongodb-auth` Secret 的管理员密码、应用密码及 keyfile（`openssl rand -base64 756` 的完整输出），再单独应用 `90-mongodb.yaml` 和 `91-mongodb-init.yaml`。必须先运行初始化 Job，再等待 MongoDB 成为 primary/Ready。用户、视频和异步服务均不依赖这一流程；离线脚本不再校验业务 MongoDB 配置契约。
 
 ## Pod 重建恢复
 
 镜像升级或 rollout restart 会重建 Pod 并丢失对应数据。数据库记录、媒体和事务状态可能不再一致，不能承诺自动恢复。
 
 - MySQL：重新导入业务 schema、barrier 表和演示数据。
-- Redis：新空数据 Pod 需要重新分配槽，已完成的 Job 不会自动重跑。先保留日志并确认节点全新且无其他成员，再有选择地删除对应 Job 对象并重新应用 `redis-init.yaml`；不删除数据 Pod、命名空间或 PVC 代替修复。可选 MongoDB 如已部署，重建后的 rs0 初始化同样需人工处理。
+- Redis：新空数据 Pod 需要重新分配槽，已完成的 Job 不会自动重跑。先保留日志并确认节点全新且无其他成员，再有选择地删除对应 Job 对象并重新应用 `12-redis-init.yaml`；不删除数据 Pod、命名空间或 PVC 代替修复。可选 MongoDB 如已部署，重建后的 rs0 初始化同样需人工处理。
 - Consul：检查用户、视频及 DTM 注册，必要时依次重启业务服务，同时接受业务 Pod 媒体数据丢失。
 - ES/Kibana：恢复所需索引和对象，重新设置 kibana_system 密码。RabbitMQ 消息/队列、DTM 未完成事务也会随各自 Pod 重建丢失。
 - 用户/视频：按需重新导入对应媒体文件，或重建匹配的演示数据，不能把缺失媒体当作接口完整可用。
@@ -185,6 +228,13 @@ python deploy/k8s/single-node/test_manifests.py
 
 ## 参考
 
+2026-12-14 按目标集群增加权重 100 的软节点亲和，随后按用户要求改为 `videoweb.io/preferred-worker=true` 标签匹配，移除具体主机名，保留 `workload=heavy` 硬限制。默认 13 个工作负载的 Kustomize、官方 v1.35 OpenAPI 和调度约束检查通过，14 项离线回归通过。已确认使用全新数据库，完整 schema 尚待准备。本轮未连接集群、读取登录凭据、调整节点标签或部署服务。
+
+2026-12-14 补充 Namespace/NetworkPolicy 字段与 Gateway API 用途说明，并为单节点 YAML 清单及应用示例添加数字前缀；Kustomize、脚本和本文路径同步更新，`kustomization.yaml`、运行配置及资源名称保持不变。Kustomize、官方 v1.35 OpenAPI 与 12 项离线回归通过；对比重命名前后的全部 46 个资源文档（含可选清单与凭据示例）和 4 份应用配置，解析后内容一致，网络放行规则未改变。没有连接集群、安装入口控制器或部署 Gateway API。
+
 - [Kubernetes emptyDir](https://kubernetes.io/docs/concepts/storage/volumes/#emptydir)
 - [Kubernetes StatefulSet](https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/)
 - [Redis CLUSTER ADDSLOTSRANGE](https://redis.io/docs/latest/commands/cluster-addslotsrange/)
+- [Kubernetes NetworkPolicy](https://kubernetes.io/docs/concepts/services-networking/network-policies/)
+- [Kubernetes Ingress](https://kubernetes.io/docs/concepts/services-networking/ingress/)
+- [Kubernetes Gateway API](https://kubernetes.io/docs/concepts/services-networking/gateway/)

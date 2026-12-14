@@ -17,8 +17,8 @@ class EphemeralStorageTests(unittest.TestCase):
 
     def setUp(self):
         """读取本地 MySQL 和网关清单，不执行其中的命令。"""
-        self.mysql = next(doc for doc in CHECKS.load_documents(ROOT / "mysql.yaml") if doc["kind"] == "StatefulSet")
-        self.gateway = next(doc for doc in CHECKS.load_documents(ROOT / "vw-gateway.yaml") if doc["kind"] == "Deployment")
+        self.mysql = next(doc for doc in CHECKS.load_documents(ROOT / "10-mysql.yaml") if doc["kind"] == "StatefulSet")
+        self.gateway = next(doc for doc in CHECKS.load_documents(ROOT / "22-vw-gateway.yaml") if doc["kind"] == "Deployment")
 
     def test_current_manifests_use_ephemeral_storage(self):
         """当前所有清单满足约束，包括数据目录挂载和 Secret/ConfigMap。"""
@@ -33,6 +33,36 @@ class EphemeralStorageTests(unittest.TestCase):
         for kind in ("StorageClass", "PersistentVolume", "PersistentVolumeClaim"):
             with self.subTest(kind=kind), self.assertRaisesRegex(ValueError, "Persistent storage resource"):
                 CHECKS.validate_ephemeral_storage({"kind": kind, "metadata": {"name": "old-storage"}})
+
+    def test_all_workloads_prefer_worker_without_pinning(self):
+        """默认及可选工作负载均优先选择带偏好标签的节点，保留其他 heavy 节点资格。"""
+        for path in ROOT.glob("*.yaml"):
+            if path.name == "kustomization.yaml":
+                continue
+            for document in CHECKS.load_documents(path):
+                with self.subTest(path=path.name, name=document["metadata"]["name"]):
+                    CHECKS.validate_worker_placement(document)
+
+    def test_rejects_pinning_and_changed_worker_preference(self):
+        """拒绝固定节点、额外硬亲和、缺失偏好及将偏好绑定到主机名。"""
+        for scenario in ("node_name", "node_selector", "required_affinity", "missing", "hostname", "wrong_label"):
+            document = copy.deepcopy(self.mysql)
+            pod = document["spec"]["template"]["spec"]
+            affinity = pod["affinity"]["nodeAffinity"]
+            if scenario == "node_name":
+                pod["nodeName"] = "example-worker"
+            elif scenario == "node_selector":
+                pod["nodeSelector"]["kubernetes.io/hostname"] = "example-worker"
+            elif scenario == "required_affinity":
+                affinity["requiredDuringSchedulingIgnoredDuringExecution"] = {"nodeSelectorTerms": []}
+            elif scenario == "missing":
+                del pod["affinity"]
+            elif scenario == "hostname":
+                affinity["preferredDuringSchedulingIgnoredDuringExecution"][0]["preference"]["matchExpressions"][0]["key"] = "kubernetes.io/hostname"
+            else:
+                affinity["preferredDuringSchedulingIgnoredDuringExecution"][0]["preference"]["matchExpressions"][0]["values"] = ["false"]
+            with self.subTest(scenario=scenario), self.assertRaises(ValueError):
+                CHECKS.validate_worker_placement(document)
 
     def test_rejects_volume_claim_templates(self):
         """拒绝 StatefulSet 重新创建声明模板，即使模板列表为空。"""
@@ -85,10 +115,10 @@ class EphemeralStorageTests(unittest.TestCase):
 
     def test_single_node_protocol_contracts(self):
         """Redis 保留 Cluster 协议且只分配一个节点。"""
-        redis = next(doc for doc in CHECKS.load_documents(ROOT / "redis.yaml") if doc["kind"] == "StatefulSet")
+        redis = next(doc for doc in CHECKS.load_documents(ROOT / "11-redis.yaml") if doc["kind"] == "StatefulSet")
         command = redis["spec"]["template"]["spec"]["containers"][0]["command"][2]
         self.assertIn("--cluster-enabled yes", command)
-        init = CHECKS.load_documents(ROOT / "redis-init.yaml")[0]
+        init = CHECKS.load_documents(ROOT / "12-redis-init.yaml")[0]
         self.assertEqual(init["metadata"]["name"], "redis-single-init")
         script = init["spec"]["template"]["spec"]["containers"][0]["command"][2]
         self.assertIn("CLUSTER ADDSLOTSRANGE 0 16383", script)
@@ -99,15 +129,15 @@ class EphemeralStorageTests(unittest.TestCase):
     def test_default_deployment_does_not_require_mongodb(self):
         """默认部署及业务配置不依赖 MongoDB，可选清单仍保留供单独使用。"""
         resources = CHECKS.load_documents(ROOT / "kustomization.yaml")[0]["resources"]
-        self.assertNotIn("mongodb.yaml", resources)
-        self.assertNotIn("mongodb-init.yaml", resources)
+        self.assertNotIn("90-mongodb.yaml", resources)
+        self.assertNotIn("91-mongodb-init.yaml", resources)
         for name in ("vw_user", "vw_video"):
-            config = CHECKS.load_documents(ROOT / "config" / f"{name}.example.yaml")[0]
+            config = CHECKS.load_documents(ROOT / "config" / CHECKS.APP_CONFIG_FILES[name])[0]
             self.assertNotIn("mongo", config["data"])
 
     def test_mysql_bootstrap_matches_application_database(self):
         """初始化与两个服务共用 videoweb，并单独保留 DTM 屏障库授权。"""
-        bootstrap = next(doc for doc in CHECKS.load_documents(ROOT / "mysql.yaml") if doc["kind"] == "ConfigMap")
+        bootstrap = next(doc for doc in CHECKS.load_documents(ROOT / "10-mysql.yaml") if doc["kind"] == "ConfigMap")
         script = bootstrap["data"]["01-databases.sh"]
         for database in ("videoweb", "dtm_barrier"):
             self.assertIn(f"CREATE DATABASE IF NOT EXISTS {database} CHARACTER SET utf8mb4;", script)
@@ -115,7 +145,8 @@ class EphemeralStorageTests(unittest.TestCase):
         for database in ("vw_user", "vw_video"):
             self.assertNotIn(f"CREATE DATABASE IF NOT EXISTS {database} ", script)
             self.assertNotIn(f"GRANT ALL ON {database}.*", script)
-        configs = [CHECKS.load_documents(ROOT / "config" / f"{name}.example.yaml")[0] for name in ("vw_user", "vw_video")]
+        configs = [CHECKS.load_documents(ROOT / "config" / CHECKS.APP_CONFIG_FILES[name])[0] for name in ("vw_user", "vw_video")]
+
         for config in configs:
             self.assertEqual(config["data"]["mysql"]["database"], "videoweb")
         self.assertEqual(configs[0]["data"]["mysql"], configs[1]["data"]["mysql"])
