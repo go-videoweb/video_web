@@ -11,7 +11,7 @@ data:
     vhost: video_web
     dial_timeout: 10s
   mysql:
-    host: mysql.infrastructure.svc.cluster.local
+    host: mysql.videoweb.svc.cluster.local
     port: "3306"
     user: videoweb
     password: CHANGE_ME_MYSQL_APP

@@ -3,7 +3,7 @@ server:
   grpc: {addr: "0.0.0.0:9002", timeout: 120s}
 data:
   mysql:
-    host: mysql.infrastructure.svc.cluster.local
+    host: mysql.videoweb.svc.cluster.local
     port: "3306"
     user: videoweb
     password: CHANGE_ME_MYSQL_APP

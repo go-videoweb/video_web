@@ -149,9 +149,10 @@ def main():
     config_maps = {doc["metadata"]["name"] for doc in documents if doc["kind"] == "ConfigMap"}
     workloads = [doc for doc in documents if doc["kind"] in ("Deployment", "StatefulSet", "Job")]
     scripts = []
-    # RabbitMQ 与业务服务共用 videoweb；其他中间件仍在 infrastructure。
+    # 项目专用 MySQL、RabbitMQ 与业务服务共用 videoweb；其他中间件仍在 infrastructure。
     videoweb_names = {
         "videoweb-internal", "rabbitmq", "rabbitmq-headless", "rabbitmq-config", "async-service",
+        "mysql", "mysql-headless", "mysql-bootstrap",
     }
     for doc in documents:
         name = doc["metadata"]["name"]
@@ -221,7 +222,7 @@ def main():
     for name in ("vw_user", "vw_video"):
         mysql = configs[name]["data"]["mysql"]
         require(mysql["database"] == "videoweb", f"Unified MySQL database: {name}")
-        require(mysql["host"] == "mysql.infrastructure.svc.cluster.local" and mysql["port"] == "3306", f"MySQL endpoint: {name}")
+        require(mysql["host"] == "mysql.videoweb.svc.cluster.local" and mysql["port"] == "3306", f"MySQL endpoint: {name}")
     # 异步服务不需要数据库或监听端口，只通过 RabbitMQ 和 Consul 调用注销续办 RPC。
     worker_config = load_documents(ROOT / "config" / APP_CONFIG_FILES["async_service"])[0]
     configs["async_service"] = worker_config

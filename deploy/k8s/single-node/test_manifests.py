@@ -135,6 +135,38 @@ class EphemeralStorageTests(unittest.TestCase):
             config = CHECKS.load_documents(ROOT / "config" / CHECKS.APP_CONFIG_FILES[name])[0]
             self.assertNotIn("mongo", config["data"])
 
+    def test_mysql_resources_and_clients_use_project_namespace(self):
+        """项目实例、初始化配置、凭据和客户端均归属 videoweb，不引用共享 MySQL。"""
+        documents = CHECKS.load_documents(ROOT / "10-mysql.yaml")
+        self.assertEqual(
+            {(doc["kind"], doc["metadata"]["name"]) for doc in documents},
+            {("ConfigMap", "mysql-bootstrap"), ("Service", "mysql"),
+             ("Service", "mysql-headless"), ("StatefulSet", "mysql")},
+        )
+        for document in documents:
+            self.assertEqual(document["metadata"]["namespace"], "videoweb")
+        secret = next(doc for doc in CHECKS.load_documents(ROOT / "01-secrets.example.yaml") if doc["metadata"]["name"] == "mysql-auth")
+        self.assertEqual(secret["metadata"]["namespace"], "videoweb")
+        self.assertEqual(set(secret["stringData"]), {"root-password", "app-password"})
+        pod = self.mysql["spec"]["template"]["spec"]
+        self.assertEqual(self.mysql["spec"]["serviceName"], "mysql-headless")
+        bootstrap = next(volume for volume in pod["volumes"] if volume["name"] == "bootstrap")
+        self.assertEqual(bootstrap["configMap"]["name"], "mysql-bootstrap")
+        for env in pod["containers"][0]["env"]:
+            self.assertEqual(env["valueFrom"]["secretKeyRef"]["name"], "mysql-auth")
+        for name in ("vw_user", "vw_video"):
+            config = CHECKS.load_documents(ROOT / "config" / CHECKS.APP_CONFIG_FILES[name])[0]
+            self.assertEqual(config["data"]["mysql"]["host"], "mysql.videoweb.svc.cluster.local")
+        # 迁入后的 MySQL 与业务 Pod 共用项目标签，命中现有同命名空间入站规则。
+        policy = next(doc for doc in CHECKS.load_documents(ROOT / "02-network-policy.yaml") if doc["metadata"]["namespace"] == "videoweb")
+        labels = self.mysql["spec"]["template"]["metadata"]["labels"]
+        for key, value in policy["spec"]["podSelector"]["matchLabels"].items():
+            self.assertEqual(labels[key], value)
+        self.assertIn(
+            {"podSelector": {"matchLabels": {"app.kubernetes.io/part-of": "videoweb"}}},
+            policy["spec"]["ingress"][0]["from"],
+        )
+
     def test_mysql_bootstrap_matches_application_database(self):
         """初始化与两个服务共用 videoweb，并单独保留 DTM 屏障库授权。"""
         bootstrap = next(doc for doc in CHECKS.load_documents(ROOT / "10-mysql.yaml") if doc["kind"] == "ConfigMap")

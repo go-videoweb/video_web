@@ -16,7 +16,7 @@
 
 | 文件 | 节点数 | 命名空间与用途 |
 | --- | --- | --- |
-| `10-mysql.yaml` | 1 | infrastructure，业务数据库 |
+| `10-mysql.yaml` | 1 | videoweb，项目独立 MySQL，包含业务库和 DTM 屏障库 |
 | `11-redis.yaml`、`12-redis-init.yaml` | 1，无副本 | infrastructure，单个节点承载全部槽 |
 | `90-mongodb.yaml`、`91-mongodb-init.yaml` | 可选 1 | infrastructure，单成员 rs0，不在默认聚合清单中 |
 | `13-consul.yaml` | 1 | infrastructure，服务发现，未配置 ACL/TLS |
@@ -98,7 +98,9 @@ RabbitMQ 现使用 `rabbitmq:4.4.1-management`，使用 `videoweb` 命名空间�
 - 将 `config/20-vw_user.example.yaml`、`config/21-vw_video.example.yaml`、`config/22-vw_gateway.example.yaml`、`config/23-async_service.example.yaml` 分别复制为 `local/vw_user.yaml`、`local/vw_video.yaml`、`local/vw_gateway.yaml`、`local/async_service.yaml`，替换全部 CHANGE_ME，填写最终 JWT、SMTP 与数据库密码。
 - 准备 `local/tls.key`、`local/tls.crt`、`local/ca.crt`，不要提交私钥。
 
-现有应用配置中的基础设施地址使用 `*.infrastructure.svc.cluster.local`；用户服务生产者和异步消费者使用 `rabbitmq.videoweb.svc.cluster.local`。MySQL 应用密码仅用字母、数字、下划线或连字符，用户和视频服务均连接同一实例的 `videoweb` 库。Kratos 不会对 YAML 做环境变量替换。
+项目专用 MySQL 地址为 `mysql.videoweb.svc.cluster.local:3306`，其 StatefulSet、两个 Service、初始化 ConfigMap 和 `mysql-auth` Secret 均位于 `videoweb`，不引用或修改 `infrastructure` 中已有的 MySQL。用户和视频服务连接该独立实例中的统一 `videoweb` 库，SQL 屏障表位于同一实例的 `dtm_barrier` 库；项目账号拥有两个库的授权。MySQL 应用密码仅用字母、数字、下划线或连字符。
+
+Redis、Consul、DTM、Jaeger 和 ES 等其他基础设施地址仍使用 `*.infrastructure.svc.cluster.local`；用户服务生产者和异步消费者使用 `rabbitmq.videoweb.svc.cluster.local`。Kratos 不会对 YAML 做环境变量替换。真实 `local/` 配置和已创建 Secret 不会因示例更新自动改变，部署前须按新地址和命名空间核对；已有 `infrastructure/mysql-auth` 不能被新 Pod 跨命名空间引用。
 
 ES 证书由同一 CA 签发，使用未加密私钥，支持服务端及节点间 TLS；SAN 包含 localhost、elasticsearch、elasticsearch.infrastructure.svc、elasticsearch.infrastructure.svc.cluster.local 和 elasticsearch-0.elasticsearch-headless.infrastructure.svc.cluster.local。不关闭证书校验；更详细的证书约束见父目录说明。
 
@@ -153,7 +155,7 @@ kubectl apply -f deploy/k8s/single-node/11-redis.yaml
 kubectl apply -f deploy/k8s/single-node/16-rabbitmq.yaml
 kubectl apply -f deploy/k8s/single-node/12-redis-init.yaml
 kubectl -n infrastructure wait --for=condition=complete job/redis-single-init --timeout=900s
-kubectl -n infrastructure rollout status statefulset/mysql --timeout=600s
+kubectl -n videoweb rollout status statefulset/mysql --timeout=600s
 kubectl -n infrastructure rollout status statefulset/consul --timeout=600s
 kubectl -n infrastructure rollout status statefulset/dtm --timeout=600s
 ```
@@ -163,6 +165,8 @@ Redis PING 不代表槽已就绪，必须等待 `redis-single-init` 完成。该
 MySQL 仅创建 `videoweb`、`dtm_barrier` 数据库和应用账号，不再创建或授权旧 `vw_user`、`vw_video` 库，也不创建业务表。启动应用前，导入审查过的业务 schema、种子数据及当前 SDK 所需的 `dtm_barrier.barrier` 表；不自动运行 GORM Gen、AutoMigrate 或实验测试。初始化脚本仅对空数据目录生效，已有实例须单独核对库、账号授权和数据，不会因重新 apply 自动迁移或删除旧库。
 
 本次部署采用全新数据库，不迁移本机旧数据或媒体。需要准备与当前代码匹配的完整建表脚本及必要种子数据；仓库中针对旧库的增量迁移不能直接作为空库初始化脚本批量执行。表结构和屏障表尚未因此自动创建。
+
+应用 `10-mysql.yaml` 会在 `videoweb` 新建独立实例，不会移动、复用或删除 `infrastructure` 中的实例和数据。导入 schema、检查账号或后续排障时均以 `videoweb/mysql-0` 为目标。保留本方案的磁盘型 `emptyDir`，新实例的 Pod 重建后仍会丢失数据库数据；命名空间隔离不等于持久化或备份。
 
 然后启动 ES，交互设置 kibana_system 密码，与 Secret 中 kibana-password 保持一致，再启动 Kibana：
 
@@ -227,6 +231,8 @@ python deploy/k8s/single-node/test_manifests.py
 2026-12-12 后续配置同步：构建镜像改为 Go 1.25，移除已纳入正式源码的两个 const.go 及 ES 模型的构建排除规则；默认部署移出可选 MongoDB，MySQL 初始化和两个业务配置统一为 `videoweb`，保留最新异步服务接线。Kustomize、引用与官方 v1.35 OpenAPI 检查通过，覆盖 15 份清单、36 个资源、13 个工作负载、4 份配置；12 项离线回归通过。12 段内嵌 shell 已收集但本轮未运行语法检查；未构建镜像、修改真实配置、连接集群或执行数据库初始化。父目录原多节点方案的数据库与 MongoDB 清单未作同步，应使用本目录的配置和启动说明。
 
 ## 参考
+
+2026-12-16 项目 MySQL 调整为 `videoweb` 中的独立实例，初始化 ConfigMap、两个 Service、凭据示例和用户/视频连接地址同步更新；其他中间件位置不变。Kustomize、引用及官方 v1.35 OpenAPI 离线检查通过（15 份清单、36 个资源、13 个工作负载、4 份配置），15 项离线测试通过，覆盖命名空间、凭据引用和同命名空间网络策略。未连接集群、导入 schema 或迁移既有数据。
 
 2026-12-14 按目标集群增加权重 100 的软节点亲和，随后按用户要求改为 `videoweb.io/preferred-worker=true` 标签匹配，移除具体主机名，保留 `workload=heavy` 硬限制。默认 13 个工作负载的 Kustomize、官方 v1.35 OpenAPI 和调度约束检查通过，14 项离线回归通过。已确认使用全新数据库，完整 schema 尚待准备。本轮未连接集群、读取登录凭据、调整节点标签或部署服务。
 

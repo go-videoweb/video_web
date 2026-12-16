@@ -15,7 +15,7 @@ metadata:
   namespace: videoweb
 # 描述目标 Pod、受控方向以及允许的来源。
 spec:
-  # 选择目标：包括网关、用户、视频、异步服务和 RabbitMQ 等带项目标签的 Pod。
+  # 选择目标：包括网关、用户、视频、异步服务、项目 MySQL 和 RabbitMQ 等带项目标签的 Pod。
   podSelector:
     # 标签精确匹配；同一 matchLabels 中的多个条件必须同时成立。
     matchLabels:

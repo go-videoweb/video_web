@@ -1,10 +1,10 @@
-# 新建项目专用 MySQL，不连接已有 MySQL；仍需导入业务表、种子数据和 DTM barrier 表。
+# 在 videoweb 新建项目专用 MySQL，不复用 infrastructure 中的实例；仍需导入业务表、种子数据和 DTM barrier 表。
 # 数据仅保留在当前 Pod 的磁盘型 emptyDir；Pod 重建会清空，不创建 PVC。
 apiVersion: "v1"
 kind: "ConfigMap"
 metadata:
   name: "mysql-bootstrap"
-  namespace: "infrastructure"
+  namespace: "videoweb"
 data:
   # 仅在官方镜像初始化空数据目录时创建项目库和账号；不创建业务表或 barrier 表，仍需单独导入 schema。
   01-databases.sh: |-
@@ -24,7 +24,7 @@ apiVersion: "v1"
 kind: "Service"
 metadata:
   name: "mysql-headless"
-  namespace: "infrastructure"
+  namespace: "videoweb"
 spec:
   selector:
     app.kubernetes.io/name: "mysql"
@@ -46,7 +46,7 @@ apiVersion: "v1"
 kind: "Service"
 metadata:
   name: "mysql"
-  namespace: "infrastructure"
+  namespace: "videoweb"
 spec:
   selector:
     app.kubernetes.io/name: "mysql"
@@ -64,7 +64,7 @@ apiVersion: "apps/v1"
 kind: "StatefulSet"
 metadata:
   name: "mysql"
-  namespace: "infrastructure"
+  namespace: "videoweb"
 spec:
   replicas: 1
   selector:
