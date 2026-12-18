@@ -69,7 +69,7 @@ spec:
             -
               # Consul API 默认地址，供 util/resolver 的 DefaultConfig 使用，避免 Saga 查址误连 localhost。
               name: "CONSUL_HTTP_ADDR"
-              value: "http://consul.infrastructure.svc.cluster.local:8500"
+              value: "http://consul.videoweb.svc.cluster.local:8500"
             -
               # Go 运行时管理内存的软限制（此处单位 MiB）；不是容器硬上限，也不约束 ffmpeg 等子进程。
               name: "GOMEMLIMIT"

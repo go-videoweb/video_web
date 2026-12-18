@@ -1,72 +1,20 @@
-# NetworkPolicy 控制 Pod 的网络访问，必须由支持该能力的网络插件（CNI）执行。
-# 下方 Ingress 表示入站方向，不是 Ingress API 资源；Gateway API 不能替代这里的访问控制。
-# 多条策略的允许规则取并集，本文件不会覆盖其他策略；以下仅限制选中的项目 Pod。
-# 只声明 Ingress，不在此限制出站；DNS、SMTP 等出站仍可能受集群其他策略约束。
-# 每条规则省略 ports，表示允许匹配来源访问所有端口，不是仅放行业务 HTTP/gRPC。
-# 本次仅补充说明，保留现有放行范围。
-# networking.k8s.io/v1 是 NetworkPolicy 的 API 组和稳定版本。
+# NetworkPolicy 控制 Pod 的三/四层访问，必须由支持该能力的 CNI 执行。
+# 所有项目工作负载统一位于 videoweb；这里只允许同命名空间内带项目标签的 Pod 入站互访。
+# Ingress 表示入站方向，不是 Ingress API；本策略不限制出站、DNS 或 SMTP。
+# 规则未声明 ports，因此匹配的项目 Pod 可以访问目标 Pod 的全部端口。
 apiVersion: networking.k8s.io/v1
-# 声明 Pod 网络访问策略，不创建 HTTP 入口、代理或 Service。
 kind: NetworkPolicy
-# 策略名称和所属命名空间；名称不是被选择的 Pod 或 Service 名称。
 metadata:
   name: videoweb-internal
-  # spec.podSelector 仅选择 videoweb 命名空间内的目标 Pod。
   namespace: videoweb
-# 描述目标 Pod、受控方向以及允许的来源。
 spec:
-  # 选择目标：包括网关、用户、视频、异步服务、项目 MySQL 和 RabbitMQ 等带项目标签的 Pod。
-  podSelector:
-    # 标签精确匹配；同一 matchLabels 中的多个条件必须同时成立。
-    matchLabels:
-      app.kubernetes.io/part-of: videoweb
-  # Ingress 是入站方向；一旦策略选中目标 Pod，未被任一策略允许的入站连接会被拒绝。
-  policyTypes: [Ingress]
-  # ingress 列表中任意规则成立即可放行；本规则允许下方任意 from 来源。
-  ingress:
-    # from 各列表项为 OR；同一列表项内的 namespaceSelector 和 podSelector 为 AND。
-    - from:
-        # 没有 namespaceSelector，因此仅允许本策略同命名空间内带项目标签的来源 Pod。
-        - podSelector:
-            matchLabels:
-              app.kubernetes.io/part-of: videoweb
-        # 同时要求来自 infrastructure 命名空间、且 Pod 名称标签为 consul 或 dtm。
-        # 供 Consul 健康检查和 DTM 回调访问业务服务，不会放行该命名空间的所有 Pod。
-        - namespaceSelector:
-            matchLabels:
-              # Kubernetes 为命名空间自动设置的名称标签；这里匹配命名空间而非 Pod。
-              kubernetes.io/metadata.name: infrastructure
-          podSelector:
-            # 集合型标签条件：key 的值必须出现在 values 中。
-            matchExpressions:
-              - key: app.kubernetes.io/name
-                operator: In
-                values: [consul, dtm]
----
-# 第二条策略保护 infrastructure 中本项目的基础设施 Pod。
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: videoweb-infrastructure
-  # 策略不会选择 infrastructure 之外的目标 Pod。
-  namespace: infrastructure
-spec:
-  # 只选择本项目标签，其他项目 Pod 不会被本策略选为目标。
   podSelector:
     matchLabels:
       app.kubernetes.io/part-of: videoweb
-  # 只控制入站；省略 ports 仍表示允许来源的所有端口。
-  policyTypes: [Ingress]
+  policyTypes:
+    - Ingress
   ingress:
     - from:
-        # 同一 infrastructure 命名空间内带项目标签的 Pod 可以互访。
         - podSelector:
-            matchLabels:
-              app.kubernetes.io/part-of: videoweb
-        # 跨命名空间来源必须同时满足下面两个选择器。
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: videoweb
-          podSelector:
             matchLabels:
               app.kubernetes.io/part-of: videoweb

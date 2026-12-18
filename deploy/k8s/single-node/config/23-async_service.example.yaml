@@ -2,7 +2,7 @@
 # 真实配置放在 local/，通过 async-service-config Secret 提供；占位符不会自动展开。
 registry:
   consul:
-    address: consul.infrastructure.svc.cluster.local:8500
+    address: consul.videoweb.svc.cluster.local:8500
     scheme: http
     timeout: 5s
 rabbit:
@@ -16,4 +16,4 @@ retry:
   max_concurrency: 500
   rpc_timeout: 120s
 trace:
-  endpoint: http://jaeger.infrastructure.svc.cluster.local:14268/api/traces
+  endpoint: http://jaeger.videoweb.svc.cluster.local:14268/api/traces

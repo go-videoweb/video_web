@@ -3,7 +3,7 @@ apiVersion: "v1"
 kind: "Service"
 metadata:
   name: "kibana"
-  namespace: "infrastructure"
+  namespace: "videoweb"
 spec:
   selector:
     app.kubernetes.io/name: "kibana"
@@ -21,7 +21,7 @@ apiVersion: "apps/v1"
 kind: "Deployment"
 metadata:
   name: "kibana"
-  namespace: "infrastructure"
+  namespace: "videoweb"
 spec:
   replicas: 1
   selector:

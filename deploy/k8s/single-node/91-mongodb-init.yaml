@@ -3,7 +3,7 @@ apiVersion: "batch/v1"
 kind: "Job"
 metadata:
   name: "mongodb-single-rs-init"
-  namespace: "infrastructure"
+  namespace: "videoweb"
 spec:
   # Job 失败重试上限，也会计入 OnFailure 容器重启；耗尽后标记失败，不能当作无限自动修复。
   backoffLimit: 3
@@ -41,7 +41,7 @@ spec:
             - "-ec"
             - |-
               # 通过稳定 DNS 初始化 rs0；已有成员不重配，只验证预期成员。
-              export MONGO_HOST="mongodb-0.mongodb-headless.infrastructure.svc.cluster.local"
+              export MONGO_HOST="mongodb-0.mongodb-headless.videoweb.svc.cluster.local"
               until mongosh --quiet --host "$MONGO_HOST" --username admin --password "$MONGO_ROOT_PASSWORD" --authenticationDatabase admin --eval 'quit(db.adminCommand({ping:1}).ok ? 0 : 1)'; do sleep 3; done
               mongosh --quiet --host "$MONGO_HOST" --username admin --password "$MONGO_ROOT_PASSWORD" --authenticationDatabase admin --eval '
               const host = process.env.MONGO_HOST + ":27017";

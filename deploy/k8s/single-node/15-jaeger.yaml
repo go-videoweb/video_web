@@ -3,7 +3,7 @@ apiVersion: "v1"
 kind: "Service"
 metadata:
   name: "jaeger"
-  namespace: "infrastructure"
+  namespace: "videoweb"
 spec:
   selector:
     app.kubernetes.io/name: "jaeger"
@@ -46,7 +46,7 @@ apiVersion: "apps/v1"
 kind: "Deployment"
 metadata:
   name: "jaeger"
-  namespace: "infrastructure"
+  namespace: "videoweb"
 spec:
   replicas: 1
   selector:

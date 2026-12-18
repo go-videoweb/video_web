@@ -122,6 +122,18 @@ def main():
     for document in documents + rendered:
         validate_ephemeral_storage(document)
         validate_worker_placement(document)
+    namespace_documents = load_documents(ROOT / "00-namespace.yaml")
+    require([doc["metadata"]["name"] for doc in namespace_documents] == ["videoweb"], "Single-node namespace scope")
+    # 默认和可选清单、凭据示例均统一到项目命名空间；不再在本目录创建 infrastructure 对象。
+    for path in ROOT.glob("*.yaml"):
+        if path.name == "kustomization.yaml":
+            continue
+        for doc in load_documents(path):
+            if doc["kind"] != "Namespace":
+                require(doc["metadata"].get("namespace") == "videoweb", f"Project namespace: {path.name}/{doc['metadata']['name']}")
+            if doc["kind"] in ("Deployment", "StatefulSet", "Job"):
+                labels = doc["spec"]["template"].get("metadata", {}).get("labels", {})
+                require(labels.get("app.kubernetes.io/part-of") == "videoweb", f"NetworkPolicy project label: {path.name}/{doc['metadata']['name']}")
     if args.schema:
         from jsonschema import Draft4Validator
 
@@ -140,7 +152,7 @@ def main():
     secrets = {doc["metadata"]["name"]: set(doc["stringData"]) for doc in secret_documents}
     secret_namespaces = {doc["metadata"]["name"]: doc["metadata"]["namespace"] for doc in secret_documents}
     secrets.update({"elasticsearch-tls": {"tls.key", "tls.crt", "ca.crt"}})
-    secret_namespaces["elasticsearch-tls"] = "infrastructure"
+    secret_namespaces["elasticsearch-tls"] = "videoweb"
     for name in ("vw-gateway", "vw-user", "vw-video"):
         secrets[name + "-config"] = {"config.yaml"}
         secret_namespaces[name + "-config"] = "videoweb"
@@ -149,16 +161,11 @@ def main():
     config_maps = {doc["metadata"]["name"] for doc in documents if doc["kind"] == "ConfigMap"}
     workloads = [doc for doc in documents if doc["kind"] in ("Deployment", "StatefulSet", "Job")]
     scripts = []
-    # 项目专用 MySQL、RabbitMQ 与业务服务共用 videoweb；其他中间件仍在 infrastructure。
-    videoweb_names = {
-        "videoweb-internal", "rabbitmq", "rabbitmq-headless", "rabbitmq-config", "async-service",
-        "mysql", "mysql-headless", "mysql-bootstrap",
-    }
+    require(all(doc["metadata"]["namespace"] == "videoweb" for doc in secret_documents), "Secret example namespace")
     for doc in documents:
         name = doc["metadata"]["name"]
         if doc["kind"] != "Namespace":
-            expected = "videoweb" if name.startswith("vw-") or name in videoweb_names else "infrastructure"
-            require(doc["metadata"].get("namespace") == expected, f"Namespace: {name}")
+            require(doc["metadata"].get("namespace") == "videoweb", f"Namespace: {name}")
         if doc["kind"] == "ConfigMap":
             scripts.extend(value for key, value in doc["data"].items() if key.endswith(".sh"))
         if doc["kind"] == "Service":
@@ -168,10 +175,11 @@ def main():
             ports = {p["name"] for w in matches for c in w["spec"]["template"]["spec"]["containers"] for p in c.get("ports", [])}
             require(all(p["targetPort"] in ports for p in doc["spec"]["ports"]), f"Service target port: {name}")
         if doc["kind"] == "NetworkPolicy":
+            require(doc["metadata"]["namespace"] == "videoweb", f"Network policy namespace: {name}")
             require(doc["spec"]["podSelector"] == {"matchLabels": {"app.kubernetes.io/part-of": "videoweb"}}, f"Network policy affects unrelated pods: {name}")
             peers = [peer for rule in doc["spec"]["ingress"] for peer in rule["from"]]
-            expected_peer = "infrastructure" if doc["metadata"]["namespace"] == "videoweb" else "videoweb"
-            require(any(peer.get("namespaceSelector", {}).get("matchLabels", {}).get("kubernetes.io/metadata.name") == expected_peer and "podSelector" in peer for peer in peers), f"Missing cross-namespace access: {name}")
+            require(any("namespaceSelector" not in peer and peer.get("podSelector") == {"matchLabels": {"app.kubernetes.io/part-of": "videoweb"}} for peer in peers), f"Missing same-namespace project access: {name}")
+            require(all("namespaceSelector" not in peer for peer in peers), f"Unexpected cross-namespace access: {name}")
     for doc in workloads:
         name = doc["metadata"]["name"]
         spec = doc["spec"]
@@ -180,7 +188,7 @@ def main():
         require(not pod.get("hostNetwork") and not pod.get("hostPID"), f"Host namespace: {name}")
         if name.startswith("vw-"):
             require(spec["replicas"] == 1 and spec["strategy"]["type"] == "Recreate", f"Fixed Consul ID: {name}")
-            require(any(env.get("name") == "CONSUL_HTTP_ADDR" and env.get("value") == "http://consul.infrastructure.svc.cluster.local:8500" for env in pod["containers"][0]["env"]), f"Default Consul resolver: {name}")
+            require(any(env.get("name") == "CONSUL_HTTP_ADDR" and env.get("value") == "http://consul.videoweb.svc.cluster.local:8500" for env in pod["containers"][0]["env"]), f"Default Consul resolver: {name}")
         if doc["kind"] == "StatefulSet":
             require(("Service", doc["metadata"]["namespace"], spec["serviceName"]) in identities, f"Headless service: {name}")
         volumes = {volume["name"]: volume for volume in pod.get("volumes", [])}
@@ -214,11 +222,12 @@ def main():
     configs = {name: load_documents(ROOT / "config" / APP_CONFIG_FILES[name])[0] for name in ("vw_gateway", "vw_user", "vw_video")}
     for name, config in configs.items():
         redis = config["data"]["redis_cluster"]
-        require(redis["host"] == "redis-0.redis-headless.infrastructure.svc.cluster.local" and redis["port"] == ["6379"], f"Redis client contract: {name}")
-        require(config["registry"]["consul"]["address"] == "consul.infrastructure.svc.cluster.local:8500", f"Consul config: {name}")
-        require(config["trace"]["endpoint"] == "http://jaeger.infrastructure.svc.cluster.local:14268/api/traces", f"Tracing config: {name}")
+        require(redis["host"] == "redis-0.redis-headless.videoweb.svc.cluster.local" and redis["port"] == ["6379"], f"Redis client contract: {name}")
+        require(config["registry"]["consul"]["address"] == "consul.videoweb.svc.cluster.local:8500", f"Consul config: {name}")
+        require(config["trace"]["endpoint"] == "http://jaeger.videoweb.svc.cluster.local:14268/api/traces", f"Tracing config: {name}")
     require("dtm_config" in configs["vw_gateway"]["dtm"], "Nested DTM protobuf config")
     require(configs["vw_gateway"]["dtm"]["dtm_config"]["target"] == "discovery:///dtm", "Registered DTM service name")
+    require(configs["vw_gateway"]["dtm"]["dtm_config"]["endpoint"] == "grpc://dtm.videoweb.svc.cluster.local:36790", "DTM endpoint")
     for name in ("vw_user", "vw_video"):
         mysql = configs[name]["data"]["mysql"]
         require(mysql["database"] == "videoweb", f"Unified MySQL database: {name}")
@@ -227,6 +236,7 @@ def main():
     worker_config = load_documents(ROOT / "config" / APP_CONFIG_FILES["async_service"])[0]
     configs["async_service"] = worker_config
     require(worker_config["registry"]["consul"]["address"] == configs["vw_user"]["registry"]["consul"]["address"], "Async Consul config")
+    require(worker_config["trace"]["endpoint"] == "http://jaeger.videoweb.svc.cluster.local:14268/api/traces", "Async tracing endpoint")
     require(worker_config["rabbit"] == configs["vw_user"]["data"]["rabbit"], "Retry producer/consumer connection mismatch")
     require(worker_config["rabbit"]["host"] == "rabbitmq.videoweb.svc.cluster.local", "Async RabbitMQ address")
     require(worker_config["rabbit"]["password"] == next(doc for doc in secret_documents if doc["metadata"]["name"] == "rabbitmq-auth")["stringData"]["password"], "Retry RabbitMQ credentials")
@@ -237,6 +247,11 @@ def main():
     require(container["image"] == "videoweb/async_service:k3s", "Async image")
     require(container["args"] == ["-conf", "/etc/videoweb/config.yaml"], "Async config path")
     require(not container.get("ports"), "Async has no listening ports")
+    redis_init = load_documents(ROOT / "12-redis-init.yaml")[0]
+    require("redis-0.redis-headless.videoweb.svc.cluster.local" in redis_init["spec"]["template"]["spec"]["containers"][0]["command"][2], "Redis initialization DNS")
+    mongo_init = load_documents(ROOT / "91-mongodb-init.yaml")[0]
+    require(mongo_init["metadata"]["namespace"] == "videoweb", "Optional MongoDB initialization namespace")
+    require("mongodb-0.mongodb-headless.videoweb.svc.cluster.local" in mongo_init["spec"]["template"]["spec"]["containers"][0]["command"][2], "Optional MongoDB initialization DNS")
     if args.shell:
         for script in scripts:
             run_check([args.shell, "-n"], script)

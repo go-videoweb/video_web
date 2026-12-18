@@ -4,7 +4,7 @@ apiVersion: "v1"
 kind: "Service"
 metadata:
   name: "redis-headless"
-  namespace: "infrastructure"
+  namespace: "videoweb"
 spec:
   selector:
     app.kubernetes.io/name: "redis"
@@ -31,7 +31,7 @@ apiVersion: "v1"
 kind: "Service"
 metadata:
   name: "redis"
-  namespace: "infrastructure"
+  namespace: "videoweb"
 spec:
   selector:
     app.kubernetes.io/name: "redis"
@@ -49,7 +49,7 @@ apiVersion: "apps/v1"
 kind: "StatefulSet"
 metadata:
   name: "redis"
-  namespace: "infrastructure"
+  namespace: "videoweb"
 spec:
   replicas: 1
   selector:
@@ -92,7 +92,7 @@ spec:
           command:
             - "sh"
             - "-ec"
-            - "# 用稳定主机名供客户端重定向，节点间通信仍使用当前 Pod IP。\nexec redis-server --port 6379 --bind 0.0.0.0 --protected-mode yes \\\n  --requirepass \"$REDIS_PASSWORD\" --masterauth \"$REDIS_PASSWORD\" \\\n  --cluster-enabled yes --cluster-config-file /data/nodes.conf \\\n  --cluster-node-timeout 10000 --appendonly yes --dir /data \\\n  --cluster-announce-ip \"$POD_IP\" \\\n  --cluster-announce-hostname \"$HOSTNAME.redis-headless.infrastructure.svc.cluster.local\" \\\n  --cluster-preferred-endpoint-type hostname --maxmemory 128mb --maxmemory-policy noeviction\n"
+            - "# 用稳定主机名供客户端重定向，节点间通信仍使用当前 Pod IP。\nexec redis-server --port 6379 --bind 0.0.0.0 --protected-mode yes \\\n  --requirepass \"$REDIS_PASSWORD\" --masterauth \"$REDIS_PASSWORD\" \\\n  --cluster-enabled yes --cluster-config-file /data/nodes.conf \\\n  --cluster-node-timeout 10000 --appendonly yes --dir /data \\\n  --cluster-announce-ip \"$POD_IP\" \\\n  --cluster-announce-hostname \"$HOSTNAME.redis-headless.videoweb.svc.cluster.local\" \\\n  --cluster-preferred-endpoint-type hostname --maxmemory 128mb --maxmemory-policy noeviction\n"
           env:
             -
               # 本清单启动脚本读取的密码，传给 requirepass/masterauth；不是镜像自动识别的配置项。

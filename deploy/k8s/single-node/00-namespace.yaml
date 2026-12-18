@@ -1,16 +1,6 @@
-# 基础设施与业务分开管理；已有命名空间不代表其中服务可直接覆盖。
-# v1 是 Namespace 使用的核心 API 版本。
-apiVersion: v1
-# Namespace 是集群级对象，为 Service、Secret、Pod 和网络策略提供名称隔离范围。
-kind: Namespace
-# 对象元信息；name 也会成为 kubernetes.io/metadata.name 标签，供网络策略选择。
-metadata:
-  # 本项目基础设施所在的命名空间。
-  name: infrastructure
----
-# 第二个独立 Namespace 文档；分隔符 --- 不表示创建顺序或依赖关系。
+# 本单节点方案将项目基础设施和业务工作负载统一放在 videoweb；不会删除集群中既有的其他命名空间。
 apiVersion: v1
 kind: Namespace
 metadata:
-  # 网关、用户、视频、异步服务和 RabbitMQ 所在的命名空间。
+  # 项目服务、依赖、Secret 和 NetworkPolicy 的统一隔离范围。
   name: videoweb

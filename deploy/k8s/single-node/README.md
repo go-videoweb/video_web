@@ -2,9 +2,9 @@
 
 这是一套独立的 Kubernetes/k3s 清单，各服务一个 Pod、数据使用磁盘型 `emptyDir`，不使用 Longhorn、StorageClass、PVC 或 hostPath。父目录的原 Redis 三主三从及 Longhorn 清单完整保留，镜像构建文件继续共用父目录的 `images/`，不会覆盖原方案。
 
-**两套方案使用相同的 `infrastructure`、`videoweb` 命名空间及服务名，是替代方案，不能同时应用。** 不要递归 apply 父目录；预览和部署时明确选择本目录。
+**父目录多节点方案保留 `infrastructure` 与 `videoweb` 分层；本单节点方案将项目基础设施和业务工作负载统一放在 `videoweb`。两套方案资源名称相同，是替代方案，不能同时应用。** 不要递归 apply 父目录；预览和部署时明确选择本目录。
 
-以下命令均从 `video_web_backend/` 执行。本次只生成和离线校验配置，不连接集群、启动服务、构建镜像、迁移数据或删除旧资源。
+以下命令均从 `video_web_backend/` 执行。本目录的清单只管理 `videoweb` 命名空间中的项目资源，不会删除其他命名空间或迁移其数据。
 
 ## 文件命名
 
@@ -17,30 +17,35 @@
 | 文件 | 节点数 | 命名空间与用途 |
 | --- | --- | --- |
 | `10-mysql.yaml` | 1 | videoweb，项目独立 MySQL，包含业务库和 DTM 屏障库 |
-| `11-redis.yaml`、`12-redis-init.yaml` | 1，无副本 | infrastructure，单个节点承载全部槽 |
-| `90-mongodb.yaml`、`91-mongodb-init.yaml` | 可选 1 | infrastructure，单成员 rs0，不在默认聚合清单中 |
-| `13-consul.yaml` | 1 | infrastructure，服务发现，未配置 ACL/TLS |
-| `14-dtm.yaml` | 1 | infrastructure，BoltDB 事务协调 |
-| `15-jaeger.yaml` | 1 | infrastructure，内存追踪数据 |
+| `11-redis.yaml`、`12-redis-init.yaml` | 1，无副本 | videoweb，单个节点承载全部槽 |
+| `90-mongodb.yaml`、`91-mongodb-init.yaml` | 可选 1 | videoweb，单成员 rs0，不在默认聚合清单中 |
+| `13-consul.yaml` | 1 | videoweb，服务发现，未配置 ACL/TLS |
+| `14-dtm.yaml` | 1 | videoweb，BoltDB 事务协调 |
+| `15-jaeger.yaml` | 1 | videoweb，内存追踪数据 |
 | `16-rabbitmq.yaml` | 1 | videoweb，RabbitMQ 4.4.1、配置及管理界面 |
-| `17-elasticsearch.yaml` | 1 | infrastructure，ES 认证及 TLS |
-| `18-kibana.yaml` | 1 | infrastructure，ES 管理界面 |
+| `17-elasticsearch.yaml` | 1 | videoweb，ES 认证及 TLS |
+| `18-kibana.yaml` | 1 | videoweb，ES 管理界面 |
 | `20-vw-user.yaml`、`21-vw-video.yaml`、`22-vw-gateway.yaml` | 各 1 | videoweb，业务服务 |
 | `23-async-service.yaml` | 1 | videoweb，注销重试消费者，无 HTTP/gRPC 监听端口 |
 | `00-namespace.yaml`、`02-network-policy.yaml` | 不适用 | 命名空间和项目 Pod 入站策略 |
+
+## 命名空间迁移边界
+
+Kubernetes 不能原地修改 namespaced resource 的命名空间。应用更新后的单节点清单，会在 `videoweb` 创建新的对象；原 `infrastructure` 中已有的 Pod、Service、Secret 和数据不会被移动或删除。两边的单节点清单均使用 Pod 级 `emptyDir`，新 Pod 不会继承旧数据；Redis 槽、Consul 注册/KV、ES 索引及 MongoDB 数据（若启用）都需按计划备份、恢复或重新初始化。不要把新清单直接当作数据迁移步骤，也不要自动删除旧资源。
+
+部署前应确定停机和切换顺序，准备新命名空间所需 Secret、更新 DNS 地址与 Elasticsearch 证书，并确认新 Redis、Consul、DTM、ES 等实例初始化完成后再启用业务服务。本次只修改本单节点方案的清单、示例、校验与说明；没有连接集群、迁移数据、创建新对象或删除旧对象。父目录多节点方案保持原样。
 
 ## 网络策略与 Gateway API
 
 `02-network-policy.yaml` 的 `NetworkPolicy` 控制 Pod 的三/四层访问范围；`policyTypes: [Ingress]` 中的 `Ingress` 是入站方向，不是 `kind: Ingress`。Kubernetes Ingress API 已冻结新功能并推荐新入口使用 Gateway API，这不影响 NetworkPolicy 的用途。
 
-当前两个策略的目标和来源如下；每个来源之间是 OR，同一来源内的命名空间与 Pod 选择器是 AND：
+当前策略的目标和来源如下：
 
 | 目标 Pod | 允许来源 |
 | --- | --- |
-| `videoweb` 中带 `app.kubernetes.io/part-of=videoweb` 的 Pod | 同命名空间带同标签的 Pod；或 `infrastructure` 中 `app.kubernetes.io/name` 为 `consul`/`dtm` 的 Pod |
-| `infrastructure` 中带 `app.kubernetes.io/part-of=videoweb` 的 Pod | 同命名空间带同标签的 Pod；或 `videoweb` 中带同标签的 Pod |
+| `videoweb` 中带 `app.kubernetes.io/part-of=videoweb` 的项目 Pod | 同一命名空间中带同标签的项目 Pod |
 
-来源选择器仅使用 `podSelector` 时局限于策略所在命名空间。当前规则未写 `ports`，会允许匹配来源访问全部端口；只控制入站，没有在此限制 DNS、SMTP 等出站流量。多个 NetworkPolicy 的允许规则取并集，需要支持 NetworkPolicy 的 CNI 才会实际执行，不能只凭 YAML 已创建认定隔离生效。
+来源仅使用 `podSelector`，因此局限于策略所在的 `videoweb` 命名空间。规则未写 `ports`，会允许匹配来源访问全部端口；只控制入站，没有在此限制 DNS、SMTP 等出站流量。多个 NetworkPolicy 的允许规则取并集，需要支持 NetworkPolicy 的 CNI 才会实际执行，不能只凭 YAML 已创建认定隔离生效。
 
 公网入口可以另加 Gateway API：`GatewayClass` 选择已安装的控制器，`Gateway` 配置监听和 TLS，`HTTPRoute` 将域名及路径转发给 Service。这些对象与 NetworkPolicy 配合使用；本目录目前未创建 Ingress、Gateway 或 HTTPRoute，也没有安装 Gateway 控制器。
 
@@ -98,18 +103,18 @@ RabbitMQ 现使用 `rabbitmq:4.4.1-management`，使用 `videoweb` 命名空间�
 - 将 `config/20-vw_user.example.yaml`、`config/21-vw_video.example.yaml`、`config/22-vw_gateway.example.yaml`、`config/23-async_service.example.yaml` 分别复制为 `local/vw_user.yaml`、`local/vw_video.yaml`、`local/vw_gateway.yaml`、`local/async_service.yaml`，替换全部 CHANGE_ME，填写最终 JWT、SMTP 与数据库密码。
 - 准备 `local/tls.key`、`local/tls.crt`、`local/ca.crt`，不要提交私钥。
 
-项目专用 MySQL 地址为 `mysql.videoweb.svc.cluster.local:3306`，其 StatefulSet、两个 Service、初始化 ConfigMap 和 `mysql-auth` Secret 均位于 `videoweb`，不引用或修改 `infrastructure` 中已有的 MySQL。用户和视频服务连接该独立实例中的统一 `videoweb` 库，SQL 屏障表位于同一实例的 `dtm_barrier` 库；项目账号拥有两个库的授权。MySQL 应用密码仅用字母、数字、下划线或连字符。
+项目专用 MySQL 地址为 `mysql.videoweb.svc.cluster.local:3306`，其 StatefulSet、两个 Service、初始化 ConfigMap 和 `mysql-auth` Secret 均位于 `videoweb`，不复用父目录多节点方案中的 MySQL。用户和视频服务连接该独立实例中的统一 `videoweb` 库，SQL 屏障表位于同一实例的 `dtm_barrier` 库；项目账号拥有两个库的授权。MySQL 应用密码仅用字母、数字、下划线或连字符。
 
-Redis、Consul、DTM、Jaeger 和 ES 等其他基础设施地址仍使用 `*.infrastructure.svc.cluster.local`；用户服务生产者和异步消费者使用 `rabbitmq.videoweb.svc.cluster.local`。Kratos 不会对 YAML 做环境变量替换。真实 `local/` 配置和已创建 Secret 不会因示例更新自动改变，部署前须按新地址和命名空间核对；已有 `infrastructure/mysql-auth` 不能被新 Pod 跨命名空间引用。
+Redis、Consul、DTM、Jaeger、Elasticsearch、Kibana 和可选 MongoDB 也都位于 `videoweb`，应用地址使用 `*.videoweb.svc.cluster.local`；RabbitMQ 原本就在 `videoweb`。Kratos 不会对 YAML 做环境变量替换。真实 `local/` 配置及集群中已有 Secret 不会因示例更新自动改变，部署前须核对地址与 Secret 所属命名空间；Kubernetes Secret 不能跨命名空间引用。
 
-ES 证书由同一 CA 签发，使用未加密私钥，支持服务端及节点间 TLS；SAN 包含 localhost、elasticsearch、elasticsearch.infrastructure.svc、elasticsearch.infrastructure.svc.cluster.local 和 elasticsearch-0.elasticsearch-headless.infrastructure.svc.cluster.local。不关闭证书校验；更详细的证书约束见父目录说明。
+ES 证书由同一 CA 签发，使用未加密私钥，支持服务端及节点间 TLS；SAN 包含 localhost、elasticsearch、elasticsearch.videoweb.svc、elasticsearch.videoweb.svc.cluster.local 和 elasticsearch-0.elasticsearch-headless.videoweb.svc.cluster.local。不关闭证书校验；迁移命名空间后须签发包含新 SAN 的证书并更新 Secret，不可继续使用只覆盖旧命名空间 DNS 的证书。更详细的证书约束见父目录说明。
 
 由操作者在确认目标集群后创建真实 Secret，不应用示例文件：
 
 ```sh
 kubectl apply -f deploy/k8s/single-node/00-namespace.yaml
 kubectl apply -f deploy/k8s/single-node/local/secrets.yaml
-kubectl -n infrastructure create secret generic elasticsearch-tls --from-file=tls.key=deploy/k8s/single-node/local/tls.key --from-file=tls.crt=deploy/k8s/single-node/local/tls.crt --from-file=ca.crt=deploy/k8s/single-node/local/ca.crt
+kubectl -n videoweb create secret generic elasticsearch-tls --from-file=tls.key=deploy/k8s/single-node/local/tls.key --from-file=tls.crt=deploy/k8s/single-node/local/tls.crt --from-file=ca.crt=deploy/k8s/single-node/local/ca.crt
 kubectl -n videoweb create secret generic vw-user-config --from-file=config.yaml=deploy/k8s/single-node/local/vw_user.yaml
 kubectl -n videoweb create secret generic vw-video-config --from-file=config.yaml=deploy/k8s/single-node/local/vw_video.yaml
 kubectl -n videoweb create secret generic vw-gateway-config --from-file=config.yaml=deploy/k8s/single-node/local/vw_gateway.yaml
@@ -154,10 +159,10 @@ kubectl apply -f deploy/k8s/single-node/10-mysql.yaml
 kubectl apply -f deploy/k8s/single-node/11-redis.yaml
 kubectl apply -f deploy/k8s/single-node/16-rabbitmq.yaml
 kubectl apply -f deploy/k8s/single-node/12-redis-init.yaml
-kubectl -n infrastructure wait --for=condition=complete job/redis-single-init --timeout=900s
+kubectl -n videoweb wait --for=condition=complete job/redis-single-init --timeout=900s
 kubectl -n videoweb rollout status statefulset/mysql --timeout=600s
-kubectl -n infrastructure rollout status statefulset/consul --timeout=600s
-kubectl -n infrastructure rollout status statefulset/dtm --timeout=600s
+kubectl -n videoweb rollout status statefulset/consul --timeout=600s
+kubectl -n videoweb rollout status statefulset/dtm --timeout=600s
 ```
 
 Redis PING 不代表槽已就绪，必须等待 `redis-single-init` 完成。该 Job 仅初始化新单成员节点，遇到旧多成员或部分槽状态会失败并等待人工处理。
@@ -172,10 +177,10 @@ MySQL 仅创建 `videoweb`、`dtm_barrier` 数据库和应用账号，不再创�
 
 ```sh
 kubectl apply -f deploy/k8s/single-node/17-elasticsearch.yaml
-kubectl -n infrastructure rollout status statefulset/elasticsearch --timeout=900s
-kubectl -n infrastructure exec -it elasticsearch-0 -- bin/elasticsearch-reset-password -u kibana_system -i
+kubectl -n videoweb rollout status statefulset/elasticsearch --timeout=900s
+kubectl -n videoweb exec -it elasticsearch-0 -- bin/elasticsearch-reset-password -u kibana_system -i
 kubectl apply -f deploy/k8s/single-node/18-kibana.yaml
-kubectl -n infrastructure rollout status deployment/kibana --timeout=600s
+kubectl -n videoweb rollout status deployment/kibana --timeout=600s
 ```
 
 ES 关闭 mmap 以避免自动改主机 sysctl；允许 yellow 不代表存在可用副本。正式对外提供服务前另行评估固定镜像版本的安全支持、容量和升级兼容性。
@@ -194,7 +199,7 @@ kubectl -n videoweb rollout status deployment/async-service --timeout=600s
 kubectl -n videoweb port-forward service/vw-gateway 8001:8001
 ```
 
-应用固定 Consul ID，保持单副本 Recreate；DTM 通过 discovery:///dtm 发现，CONSUL_HTTP_ADDR 指向 infrastructure 中的 Consul。网络策略放行业务到基础设施，以及 Consul 健康检查和 DTM 回调；所有 Service 为 ClusterIP，默认不对外暴露管理界面。TCP Ready 不等于业务成功，需要另行联调注册登录、上传、播放和 Saga。
+应用固定 Consul ID，保持单副本 Recreate；DTM 通过 discovery:///dtm 发现，CONSUL_HTTP_ADDR 指向 `videoweb` 中的 Consul。项目基础设施与业务 Pod 由同一 NetworkPolicy 按项目标签控制入站；所有 Service 为 ClusterIP，默认不对外暴露管理界面。TCP Ready 不等于业务成功，需要另行联调注册登录、上传、播放和 Saga。
 
 ## 可选 MongoDB
 
@@ -231,6 +236,8 @@ python deploy/k8s/single-node/test_manifests.py
 2026-12-12 后续配置同步：构建镜像改为 Go 1.25，移除已纳入正式源码的两个 const.go 及 ES 模型的构建排除规则；默认部署移出可选 MongoDB，MySQL 初始化和两个业务配置统一为 `videoweb`，保留最新异步服务接线。Kustomize、引用与官方 v1.35 OpenAPI 检查通过，覆盖 15 份清单、36 个资源、13 个工作负载、4 份配置；12 项离线回归通过。12 段内嵌 shell 已收集但本轮未运行语法检查；未构建镜像、修改真实配置、连接集群或执行数据库初始化。父目录原多节点方案的数据库与 MongoDB 清单未作同步，应使用本目录的配置和启动说明。
 
 ## 参考
+
+2026-12-18 将单节点方案的 Redis、Consul、DTM、Jaeger、Elasticsearch、Kibana 及可选 MongoDB 清单统一迁入 `videoweb`，同步更新服务 DNS、Secret 示例及命名空间、Redis/MongoDB 初始化 Job、NetworkPolicy、TLS SAN 要求、README 和离线校验。父目录多节点方案及集群现有 `infrastructure` 资源未修改或删除；本次未部署、备份或迁移其 `emptyDir` 数据。
 
 2026-12-16 项目 MySQL 调整为 `videoweb` 中的独立实例，初始化 ConfigMap、两个 Service、凭据示例和用户/视频连接地址同步更新；其他中间件位置不变。Kustomize、引用及官方 v1.35 OpenAPI 离线检查通过（15 份清单、36 个资源、13 个工作负载、4 份配置），15 项离线测试通过，覆盖命名空间、凭据引用和同命名空间网络策略。未连接集群、导入 schema 或迁移既有数据。
 

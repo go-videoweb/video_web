@@ -3,7 +3,7 @@ apiVersion: "batch/v1"
 kind: "Job"
 metadata:
   name: "redis-single-init"
-  namespace: "infrastructure"
+  namespace: "videoweb"
 spec:
   # Job 失败重试上限，也会计入 OnFailure 容器重启；耗尽后标记失败，不能当作无限自动修复。
   backoffLimit: 3
@@ -41,7 +41,7 @@ spec:
             - "-ec"
             - |-
               set -eu
-              host="redis-0.redis-headless.infrastructure.svc.cluster.local"
+              host="redis-0.redis-headless.videoweb.svc.cluster.local"
               until redis-cli -h "$host" ping | grep -q PONG; do sleep 3; done
               info="$(redis-cli -h "$host" cluster info | tr -d '\r')"
               echo "$info" | grep -q '^cluster_known_nodes:1$' || {
