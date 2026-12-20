@@ -1,6 +1,6 @@
 # 单节点学习环境
 
-这是一套独立的 Kubernetes/k3s 清单，各服务一个 Pod、数据使用磁盘型 `emptyDir`，不使用 Longhorn、StorageClass、PVC 或 hostPath。父目录的原 Redis 三主三从及 Longhorn 清单完整保留，镜像构建文件继续共用父目录的 `images/`，不会覆盖原方案。
+这是一套独立的 Kubernetes/k3s 清单，各服务一个 Pod、数据使用磁盘型 `emptyDir`，不使用 Longhorn、StorageClass、PVC 或 hostPath。父目录的原 Redis 三主三从及 Longhorn 清单完整保留，镜像由各服务目录的独立 Dockerfile 构建。
 
 **父目录多节点方案保留 `infrastructure` 与 `videoweb` 分层；本单节点方案将项目基础设施和业务工作负载统一放在 `videoweb`。两套方案资源名称相同，是替代方案，不能同时应用。** 不要递归 apply 父目录；预览和部署时明确选择本目录。
 
@@ -95,7 +95,7 @@ RabbitMQ 现使用 `rabbitmq:4.4.1-management`，使用 `videoweb` 命名空间�
 
 ## 准备镜像和凭据
 
-先检查目标 context、工作节点架构/磁盘和已有同名资源。业务镜像继续使用 [../images/Dockerfile](../images/Dockerfile)，构建上下文是后端根目录；构建和导入方式见 [父目录镜像说明](../README.md#构建与分发应用镜像)。业务镜像为 `videoweb/vw_user:k3s`、`videoweb/vw_video:k3s`、`videoweb/vw_gateway:k3s`、`videoweb/async_service:k3s`，须在两个工作节点的 k3s containerd 中均可用，或改为可拉取的仓库地址。不要使用服务目录下的 Go 1.19 历史模板，也不要加 `-trimpath`。
+先检查目标 context、工作节点架构/磁盘和已有同名资源。镜像分别使用 `vw_user/Dockerfile`、`vw_video/Dockerfile`、`vw_gateway/Dockerfile` 和 `async_service/Dockerfile`，构建上下文均为后端根目录；导入方式见 [父目录镜像说明](../README.md#构建与分发应用镜像)。清单默认镜像为 `videoweb/vw_user:k3s`、`videoweb/vw_video:k3s`、`videoweb/vw_gateway:k3s`、`videoweb/async_service:k3s`，须在两个工作节点的 containerd 中均可用，或替换为可拉取的仓库地址和标签。不加 `-trimpath`。
 
 在本目录被忽略的 `local/` 中准备：
 
@@ -125,11 +125,18 @@ create 仅适用于首次创建，已有资源先核对归属和凭据，不盲�
 
 ## 异步注销重试服务
 
-共用 Dockerfile 已支持第四个服务，构建镜像使用 `golang:1.25-bookworm`，与当前模块声明的 Go 1.25 系列一致。从后端根目录构建并按父目录说明分发镜像：
+四个服务通过各自目录的 Dockerfile 分别构建镜像，并通过独立 Deployment 部署和更新。构建统一使用 `golang:1.25-bookworm`，每份 Dockerfile 固定编译本服务入口；复制兄弟模块仅为满足本地 `replace`，不需要 `SERVICE` 参数。
+
+从后端仓库根目录分别执行以下命令，将 `<tag>` 替换为实际标签，并按父目录说明分发镜像：
 
 ```sh
-docker build --platform linux/amd64 -f deploy/k8s/images/Dockerfile --build-arg SERVICE=async_service -t videoweb/async_service:k3s .
+docker build --platform linux/amd64 -f vw_user/Dockerfile -t "videoweb/vw_user:<tag>" .
+docker build --platform linux/amd64 -f vw_video/Dockerfile -t "videoweb/vw_video:<tag>" .
+docker build --platform linux/amd64 -f vw_gateway/Dockerfile -t "videoweb/vw_gateway:<tag>" .
+docker build --platform linux/amd64 -f async_service/Dockerfile -t "videoweb/async_service:<tag>" .
 ```
+
+对应部署文件分别为 `20-vw-user.yaml`、`21-vw-video.yaml`、`22-vw-gateway.yaml` 和 `23-async-service.yaml`。清单当前使用 `:k3s` 标签；采用其他标签时同步修改对应文件中的 image，包括用户、视频和网关初始化容器中的同名镜像。独立部署仍须满足基础设施与下游服务依赖，首次启动顺序见下文。
 
 `config/23-async_service.example.yaml` 使用集群内 Consul、RabbitMQ 和 Jaeger 地址，不连接 MySQL、Redis、MongoDB 或 ES。其 `rabbit` 与用户配置的 `data.rabbit` 及 `rabbitmq-auth` 必须使用相同账号、密码、vhost。已有用户配置 Secret 需补上 `data.rabbit` 并重启用户服务，才能发送注销重试消息。用户配置原有 RPC 超时为 120 秒，与消费者 `retry.rpc_timeout` 保持一致。
 

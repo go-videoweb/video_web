@@ -30,7 +30,7 @@
 | `vw-gateway.yaml` | `videoweb` | 网关、HTTP 8001 和 gRPC 9000 |
 | `config/*.example.yaml` | 不直接应用 | 三个应用配置 Secret 的源模板 |
 | `secrets.example.yaml` | 不直接应用 | 基础设施凭据模板 |
-| `images/Dockerfile` | 不直接应用 | 支持三个 Go 服务的多阶段构建 |
+| 各服务目录的 `Dockerfile` | 不直接应用 | 四个独立镜像的多阶段构建入口 |
 | `kustomization.yaml` | 两者 | 完整清单聚合，不包含真实 Secret |
 | `Test-Manifests.py` | 本地 | YAML、Kustomize、引用和配置契约的离线检查 |
 
@@ -67,18 +67,31 @@ kubectl -n videoweb get statefulset,deployment,service,secret,pvc
 
 ## 构建与分发应用镜像
 
-不要使用三个服务目录下的历史 Dockerfile。新 Dockerfile 从后端根目录复制兄弟模块以满足本地 `replace`，使用 `golang:1.25-bookworm`，运行镜像包含 ffmpeg/ffprobe。保留编译时 `/workspace` 源码路径，不加 `-trimpath`，以适配现有 `runtime.Caller` 资源定位；媒体卷挂载到 `/workspace/resources`。独立 Dockerfile.dockerignore 排除本机配置、资源视频和测试文件，已纳入正式代码的常量及 ES 模型参与构建，不修改原根忽略规则。共用镜像现在也支持 `SERVICE=async_service`，对应 Deployment 与配置见 [single-node/README.md](single-node/README.md)，父目录聚合清单暂不部署异步服务。
+四个服务分别使用各自目录中的 Dockerfile，从后端仓库根目录复制兄弟模块以满足本地 `replace`，构建镜像统一为 `golang:1.25-bookworm`。三个业务服务保留编译时 `/workspace` 路径，不加 `-trimpath`，媒体卷挂载到 `/workspace/resources`，主程序为 `/app/service`，初始化头像为 `/seed/avatar.jpg`；视频镜像包含 ffmpeg/ffprobe。各 Dockerfile 的专用忽略文件排除本机配置和部署凭据。异步服务通过 `async_service/Dockerfile` 独立构建，部署见 [single-node/README.md](single-node/README.md)，父目录聚合清单暂不部署异步服务。
 
-先核对节点架构。以下以所有工作节点均为 amd64 为例：
+先核对节点架构。以下从后端仓库根目录执行，以所有工作节点均为 amd64 为例；`<tag>` 替换为实际版本，并同步修改清单中的镜像标签：
 
 ```sh
-docker build --platform linux/amd64 -f deploy/k8s/images/Dockerfile --build-arg SERVICE=vw_user -t videoweb/vw_user:k3s .
-docker build --platform linux/amd64 -f deploy/k8s/images/Dockerfile --build-arg SERVICE=vw_video -t videoweb/vw_video:k3s .
-docker build --platform linux/amd64 -f deploy/k8s/images/Dockerfile --build-arg SERVICE=vw_gateway -t videoweb/vw_gateway:k3s .
-docker save -o videoweb-images.tar videoweb/vw_user:k3s videoweb/vw_video:k3s videoweb/vw_gateway:k3s
+docker build --platform linux/amd64 -f vw_user/Dockerfile -t "videoweb/vw_user:<tag>" .
+docker build --platform linux/amd64 -f vw_video/Dockerfile -t "videoweb/vw_video:<tag>" .
+docker build --platform linux/amd64 -f vw_gateway/Dockerfile -t "videoweb/vw_gateway:<tag>" .
+docker save -o videoweb-images.tar "videoweb/vw_user:<tag>" "videoweb/vw_video:<tag>" "videoweb/vw_gateway:<tag>"
 ```
 
 将归档传到两个工作节点，分别执行 `sudo k3s ctr images import videoweb-images.tar`。本机 Docker 镜像不会自动出现在 k3s containerd 中。另一种方式是推送到可访问的私有仓库，同时修改 Deployment 的主容器和 initContainer 镜像，或通过 Kustomize images 统一替换；私有仓库凭据位于 `videoweb`。固定的 `k3s` 标签仅用于首次开发，升级应使用新的唯一标签或 digest，避免 IfNotPresent 继续使用旧镜像。
+
+### pull 成功但 build 认证超时
+
+`--context desktop-linux` 选择 Docker 引擎，构建器仍需通过 `docker buildx ls` 核对。若使用独立 `docker-container` builder，其代理、DNS、镜像源和缓存可能与引擎不同。找到关联 `desktop-linux`、驱动为 `docker` 的 builder，使用 `--builder <builder-name>` 显式指定；不要根据名称直接假定驱动。
+
+从后端根目录构建用户服务的示例（替换 builder、仓库与标签）：
+
+```sh
+docker --context desktop-linux buildx ls
+docker --context desktop-linux build --builder <builder-name> --platform linux/amd64 --progress=plain -f vw_user/Dockerfile -t "registry.home.arpa:5000/videoweb/vw_user:<tag>" .
+```
+
+末尾 `.` 是必需的构建上下文，四份独立 Dockerfile 不需要 `SERVICE` 参数。输出镜像的私有仓库标签不会改变 `FROM golang:1.25-bookworm` 和 `FROM debian:bookworm-slim` 的下载来源，它们仍来自 Docker Hub。认证超时发生在执行 `RUN` 前，传入 `HTTP_PROXY` 构建参数不能替代构建器的代理配置。若已明确使用同一引擎的 `docker` builder 仍失败，应保留完整日志，检查 Docker Desktop 的代理、绕过规则及 DNS；不根据单个 IP 直接确定根因，不为排查自动清空镜像、卷或缓存。
 
 业务媒体卷首次启动仅补齐缺失的默认头像和 tmp 目录，不迁移原资源。历史媒体需停写、备份并保持目录结构另行导入；确认 uid/gid 1000 可读写。当前没有验证镜像构建、目标架构执行或实际媒体权限。
 

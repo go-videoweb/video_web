@@ -1,0 +1,17 @@
+# 仅用于 async_service/Dockerfile；构建上下文为后端仓库根目录。
+# 只发送编译所需模块，不把本机配置、媒体、部署凭据或 Git 历史送入构建器。
+**
+!util/
+!util/**
+!vw_user/
+!vw_user/**
+!vw_video/
+!vw_video/**
+!async_service/
+!async_service/**
+**/configs/**
+**/deploy/**
+**/bin/**
+**/.git/**
+**/.idea/**
+**/*_test.go

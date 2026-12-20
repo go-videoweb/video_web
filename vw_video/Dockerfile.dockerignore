@@ -1,4 +1,4 @@
-# 仅给这份 Dockerfile 使用的构建上下文，排除本机配置、资源和未交付草稿。
+# 仅用于 vw_video/Dockerfile，构建上下文为后端仓库根目录。
 **
 !util/
 !util/**
@@ -6,10 +6,6 @@
 !vw_user/**
 !vw_video/
 !vw_video/**
-!vw_gateway/
-!vw_gateway/**
-!async_service/
-!async_service/**
 !resources/
 !resources/default/
 !resources/default/avatar.jpg
