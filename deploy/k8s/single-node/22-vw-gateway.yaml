@@ -1,5 +1,5 @@
 # 固定单副本和 Recreate，避免源码写死的 Consul 实例 ID 被并行实例覆盖；镜像需先构建并分发。
-# 资源目录为本 Pod 独立的磁盘型 emptyDir，不与其他服务共享；Pod 重建后清空。
+# 资源目录使用服务独立的 local-path PVC，不与其他服务共享；Pod 重建继续挂载原卷。
 apiVersion: "v1"
 kind: "Service"
 metadata:
@@ -59,7 +59,7 @@ spec:
         -
           name: "vw-gateway"
           imagePullPolicy: "IfNotPresent"
-          image: "videoweb/vw_gateway:k3s"
+          image: "registry.home.arpa:5000/videoweb/vw_gateway:v0.1.0"
           command:
             - "/app/service"
           args:
@@ -141,21 +141,19 @@ spec:
             secretName: "vw-gateway-config"
         -
           name: "resources"
-          # 磁盘型 Pod 临时卷，同一 Pod 内容器重启通常保留，删除/驱逐/重建 Pod 后丢失，不能跨 Pod 共享。
-          # sizeLimit=5Gi 是使用上限，不预分配或预留磁盘；节点磁盘压力仍可能导致驱逐。
-          emptyDir:
-            sizeLimit: "5Gi"
+          # 独立 local-path PVC；Pod 重建继续挂载原卷，绑定节点故障需恢复备份。
+          persistentVolumeClaim:
+            claimName: "vw-gateway-resources"
         -
           name: "tmp"
-          # 磁盘型 Pod 临时卷，同一 Pod 内容器重启通常保留，删除/驱逐/重建 Pod 后丢失，不能跨 Pod 共享。
-          # sizeLimit=1Gi 是使用上限，不预分配或预留磁盘；节点磁盘压力仍可能导致驱逐。
-          emptyDir:
-            sizeLimit: "1Gi"
+          # 独立 local-path PVC；Pod 重建继续挂载原卷，绑定节点故障需恢复备份。
+          persistentVolumeClaim:
+            claimName: "vw-gateway-tmp"
       # 新 Pod 启动主容器前补齐默认头像和 tmp 目录；不导入历史媒体，同一 Pod 主容器重启通常不重跑。
       initContainers:
         -
           name: "prepare-resources"
-          image: "videoweb/vw_gateway:k3s"
+          image: "registry.home.arpa:5000/videoweb/vw_gateway:v0.1.0"
           command:
             - "sh"
             - "-ec"
@@ -180,3 +178,47 @@ spec:
         fsGroup: 1000
   strategy:
     type: "Recreate"
+
+---
+# vw-gateway-resources：由集群已有 local-path StorageClass 动态制备，不创建或修改 StorageClass。
+# ReadWriteOnce 表示同一节点读写；首次绑定遵循现有 StorageClass 的绑定策略。
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: vw-gateway-resources
+  namespace: videoweb
+  labels:
+    app.kubernetes.io/name: vw-gateway
+    app.kubernetes.io/part-of: videoweb
+    # 备份范围提示，不会单独触发 VolSync；scratch/credential 通常不纳入业务备份。
+    videoweb.io/backup-scope: scratch
+spec:
+  storageClassName: local-path
+  accessModes: [ReadWriteOnce]
+  volumeMode: Filesystem
+  resources:
+    requests:
+      # 容量请求；local-path 是否限制实际用量取决于 provisioner/底层文件系统。
+      storage: 5Gi
+
+---
+# vw-gateway-tmp：由集群已有 local-path StorageClass 动态制备，不创建或修改 StorageClass。
+# ReadWriteOnce 表示同一节点读写；首次绑定遵循现有 StorageClass 的绑定策略。
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: vw-gateway-tmp
+  namespace: videoweb
+  labels:
+    app.kubernetes.io/name: vw-gateway
+    app.kubernetes.io/part-of: videoweb
+    # 备份范围提示，不会单独触发 VolSync；scratch/credential 通常不纳入业务备份。
+    videoweb.io/backup-scope: scratch
+spec:
+  storageClassName: local-path
+  accessModes: [ReadWriteOnce]
+  volumeMode: Filesystem
+  resources:
+    requests:
+      # 容量请求；local-path 是否限制实际用量取决于 provisioner/底层文件系统。
+      storage: 1Gi

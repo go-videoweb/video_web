@@ -1,6 +1,6 @@
-# 单节点学习环境
+# 单实例部署环境（local-path）
 
-这是一套独立的 Kubernetes/k3s 清单，各服务一个 Pod、数据使用磁盘型 `emptyDir`，不使用 Longhorn、StorageClass、PVC 或 hostPath。父目录的原 Redis 三主三从及 Longhorn 清单完整保留，镜像由各服务目录的独立 Dockerfile 构建。
+这是一套独立的 Kubernetes/k3s 清单，每项服务保持单实例，所有显式磁盘卷使用集群已有 `local-path` StorageClass 的独立 PVC，不再使用 `emptyDir`，也不创建 StorageClass、静态 PV 或直接挂载 hostPath。父目录的原 Redis 三主三从及 Longhorn 清单保留，镜像由各服务目录的独立 Dockerfile 构建。
 
 **父目录多节点方案保留 `infrastructure` 与 `videoweb` 分层；本单节点方案将项目基础设施和业务工作负载统一放在 `videoweb`。两套方案资源名称相同，是替代方案，不能同时应用。** 不要递归 apply 父目录；预览和部署时明确选择本目录。
 
@@ -31,7 +31,7 @@
 
 ## 命名空间迁移边界
 
-Kubernetes 不能原地修改 namespaced resource 的命名空间。应用更新后的单节点清单，会在 `videoweb` 创建新的对象；原 `infrastructure` 中已有的 Pod、Service、Secret 和数据不会被移动或删除。两边的单节点清单均使用 Pod 级 `emptyDir`，新 Pod 不会继承旧数据；Redis 槽、Consul 注册/KV、ES 索引及 MongoDB 数据（若启用）都需按计划备份、恢复或重新初始化。不要把新清单直接当作数据迁移步骤，也不要自动删除旧资源。
+Kubernetes 不能原地修改 namespaced resource 的命名空间。应用更新后的单节点清单，会在 `videoweb` 创建新的对象；原 `infrastructure` 中已有的 Pod、Service、Secret 和数据不会被移动或删除。原单节点版本使用 Pod 级 `emptyDir`，当前版本改用 `local-path` PVC；跨命名空间新建的 PVC 不会继承旧数据。Redis 槽、Consul 注册/KV、ES 索引及 MongoDB 数据（若启用）都需按计划备份、恢复或重新初始化。不要把新清单直接当作数据迁移步骤，也不要自动删除旧资源。
 
 部署前应确定停机和切换顺序，准备新命名空间所需 Secret、更新 DNS 地址与 Elasticsearch 证书，并确认新 Redis、Consul、DTM、ES 等实例初始化完成后再启用业务服务。本次只修改本单节点方案的清单、示例、校验与说明；没有连接集群、迁移数据、创建新对象或删除旧对象。父目录多节点方案保持原样。
 
@@ -57,15 +57,19 @@ Redis **不是 standalone 协议**：现有 Go 应用使用 `redis.ClusterClient
 
 当前用户和视频服务已移除 MongoDB 访问，默认聚合清单和业务启动流程均不部署或等待 MongoDB。原 MongoDB 清单保留为可选实验资源，仍采用单成员 rs0 和 keyfile 认证。其他基础设施在原 k8s 方案中也已是单实例，本方案继续保持一个 Pod。`async_service` 已接通注销重试消费，本目录包含其 Deployment，不新增独立评论服务。
 
-## 临时数据边界
+## 本地持久卷与备份
 
-`emptyDir` 在同一 Pod 内的容器重启后仍可保留，但 Pod 被删除、滚动更新、驱逐或重调度后数据丢失。StatefulSet 相同的名称不代表相同的卷。Secret/ConfigMap 不随数据 Pod 重建而自动消失。
+每个数据/媒体卷、`/tmp` 卷均声明为独立的 `local-path`、`ReadWriteOnce`、Filesystem PVC，PVC 和使用它的工作负载位于同一个 YAML 文件，单独 apply 对应服务即可创建其卷。StatefulSet 使用显式 `persistentVolumeClaim.claimName`，不新增 `volumeClaimTemplates`，以保持清晰稳定的 VolSync sourcePVC 名称。默认部署 13 个 PVC，可选 MongoDB 另有 2 个；完整容量、挂载路径与备份范围见 [存储和备份说明](STORAGE.md)。
 
-各 Pod 的 `/workspace/resources` 不共享，即使它们在同一节点。用户服务存放头像，视频服务存放视频/封面/DASH，网关通过现有流式 RPC 将下载内容落到自己的临时目录；不新增静态文件服务。媒体 Pod 独立重建后，数据库可能仍引用已丢失的文件。默认头像由各业务 Pod 的 initContainer 从镜像补齐。
+同一 PVC 的 Pod/容器重启、Deployment 更新、StatefulSet 重建不会主动清空卷。local-path 使用节点本地磁盘，不提供复制或跨节点故障转移；首次制备通常按现有 StorageClass 的 `WaitForFirstConsumer` 选择节点，绑定后 PV 节点亲和限制 Pod 继续使用原节点。节点离线时可能 Pending，需按现有 VolSync/restic 流程恢复到新节点 PVC。容量是请求值，不等于可强制执行的目录配额。
 
-数据卷上限：MySQL/ES 各 10 GiB，Redis/Consul/DTM 各 1 GiB，RabbitMQ 2 GiB；网关 resources 5 GiB、用户 resources 2 GiB、视频 resources 20 GiB，三个 HTTP/gRPC 业务服务的 tmp 各 1 GiB，异步服务 tmp 256 MiB。可选 MongoDB 数据卷为 10 GiB。默认磁盘介质，不使用 `medium: Memory`。sizeLimit 不预留磁盘，也不是调度器的 ephemeral-storage requests；节点磁盘压力仍可能触发驱逐，需监控实际 kubelet 数据目录所在文件系统的余量。
+用户已确认 VolSync + restic 流程打通；所提供 PROGRESS.md 记录增量、独立 PVC 恢复、权限保留和网络修复，作为环境基线。此次将业务卷变为可接入该流程的 PVC，不重复安装组件、不复用测试仓库或重写真实凭据，也不宣称新 VideoWeb PVC 已产生备份。按稳定 PVC 名称接入现有 ReplicationSource，数据库和媒体须采用停写/导出或其他应用一致性方案，Direct 模式不等于在线数据库快照。
 
-默认常驻容器 requests 合计 CPU 1750m、内存 3776 MiB，memory limits 合计 8960 MiB，不含可选 MongoDB、初始化容器/Job、系统组件及其他项目。所有工作负载只选择 `workload=heavy` 节点，并以权重 100 优先选择带 `videoweb.io/preferred-worker=true` 标签的节点，无需把全部服务放到同一个物理节点。单节点减少了副本开销，但不提供高可用，也不保证消除网络或磁盘超时。
+Jaeger 仍使用内存存储，重启丢失 trace；Kibana 对象主要保存在 ES，当前未增加其本地缓存卷。临时文件和 MongoDB keyfile 副本虽然也使用 PVC，但不默认列入业务备份。Secret/ConfigMap 单独保护，不保存在可公开提交的备份配置中。
+
+磁盘请求合计沿用原大小：MySQL/ES 各 10 GiB，Redis/Consul/DTM 各 1 GiB，RabbitMQ 2 GiB；网关 resources 5 GiB、用户 resources 2 GiB、视频 resources 20 GiB，三个业务 tmp 各 1 GiB，异步 tmp 256 MiB。可选 MongoDB 数据 10 GiB、keyfile 16 MiB。请求不预留独立磁盘，仍需监控节点空间与实际用量。
+
+默认常驻容器资源预算保持 CPU requests 1750m、内存 requests 3776 MiB、limits 8960 MiB；所有工作负载仍要求 `workload=heavy`，软偏好 `videoweb.io/preferred-worker=true`，不硬编码主机名。
 
 ## 工作节点调度
 
@@ -81,21 +85,25 @@ kubectl label node "$PREFERRED_NODE" videoweb.io/preferred-worker=true --overwri
 kubectl get nodes -L workload,videoweb.io/preferred-worker
 ```
 
-以后切换优先节点时，给新目标设置该标签，并移除旧目标的同名标签即可，无需修改清单中的节点名。标签改变及亲和规则都不会主动搬迁已运行的 Pod。修改现有工作负载的 Pod 模板可能触发重建，当前 `emptyDir` 数据随之丢失；已完成 Job 的模板不能直接原地更新。已有实例应另行核对更新范围，本次没有连接集群或触发重建。
+以后切换优先节点时，给新目标设置该标签，并移除旧目标的同名标签即可，无需修改清单中的节点名。标签改变及亲和规则都不会主动搬迁已运行的 Pod。修改现有工作负载的 Pod 模板可能触发重建；只有已经迁入 PVC 的数据才能复用，原 emptyDir 数据须在旧 Pod 删除前另行迁移。已完成 Job 的模板不能直接原地更新。已有实例应另行核对更新范围，本次没有连接集群或触发重建。
 
-RabbitMQ 现使用 `rabbitmq:4.4.1-management`，使用 `videoweb` 命名空间，保留 `rabbitmq-auth` Secret 名称、`videoweb` 账号与 `video_web` vhost。其配置、连接参数和检查命令见[父目录 RabbitMQ 说明](../README.md#rabbitmq-单节点配置)。本目录继续使用 2 GiB `emptyDir`，没有引入 PVC 或集群；账号数据、队列和消息会随 Pod 重建丢失。新增的 `rabbitmq-config` 与工作负载位于同一清单，已被现有 Kustomize 引用。
+RabbitMQ 现使用 `rabbitmq:4.4.1-management`，使用 `videoweb` 命名空间，保留 `rabbitmq-auth` Secret 名称、`videoweb` 账号与 `video_web` vhost。其配置、连接参数和检查命令见[父目录 RabbitMQ 说明](../README.md#rabbitmq-单节点配置)。本目录改用 2 GiB `rabbitmq-data` PVC，仍为单实例；Pod 重建复用已有数据，节点故障和一致性恢复仍依赖备份。新增的 `rabbitmq-config` 与工作负载位于同一清单，已被现有 Kustomize 引用。
 
 ## 切换旧环境
 
-若已有原方案运行，先停止业务写入并备份需要保留的数据库、媒体、消息及 DTM 状态，检查目标 context、同名资源及旧 StatefulSet 的 PVC 保留策略。父目录和本目录的资源不能混用。
+父目录多节点方案与本目录不能混用，原 Longhorn/PVC/PV 保留。此次只修改本地清单，不连接集群、重建 Pod 或自动复制已有数据。此前全新数据库部署选择保持不变；若已运行并写入数据，则按以下迁移边界处理。
 
-从 `volumeClaimTemplates` 切到 emptyDir 通常不能原地更新 StatefulSet。由操作者有选择地停止并重建本项目需要切换的 MySQL、Redis、Consul、DTM、RabbitMQ、ES StatefulSet，再应用本目录文件；Redis 旧六节点数据不能靠改 replicas=1 自动转换。已有 MongoDB 不因移出默认聚合清单而自动删除，不必为了启动业务迁移它。不要使用整命名空间删除、`replace --force` 或 prune 来批量迁移。
+- 先核对现有 StorageClass：`kubectl get storageclass local-path -o yaml`，确认 provisioner、绑定模式、reclaimPolicy、节点磁盘与权限。不得覆盖集群共用 StorageClass。默认 Delete 策略下，删除 PVC 可能删除磁盘目录；VolSync 备份不等于本地卷保留策略。
+- 已有 emptyDir 数据必须在旧 Pod 消失前导出或复制到持久暂存卷。先停止业务写入与异步消费、保留旧 Pod；数据库使用适用的导出/停库方式，不能将运行中的数据库目录裸拷贝当作一致性备份。
+- 清单文件同时包含 PVC 与工作负载，直接 apply 现有工作负载会更新 Pod 模板并可能删除旧 emptyDir。已有数据时先单独创建待迁入 PVC（在本地准备只含 PVC 的清单）、按所需节点亲和创建迁移/恢复 Pod并校验数据，再更新工作负载。WFFC 卷不要只创建 PVC 后等待 Bound，应让受调度的消费 Pod 触发绑定。
+- StatefulSet 的卷引用位于 Pod 模板，本次不添加/移除声明模板。若实际集群仍是旧 Longhorn `volumeClaimTemplates`，另行规划受控切换，不能强制 replace。Redis 旧六节点仍不能直接缩容成单节点。
+- 从 VolSync 恢复时使用新目标 PVC，保证目标工作负载先停止，再验证文件内容、UID/GID、数据库可用性和业务一致性后切换；不要让 mover 与业务同时改写恢复目标。新空数据库仍需初始化 schema/barrier/种子，可恢复数据库不应重跑完整初始化或清槽。
 
-原 PVC/PV、StorageClass 和 Longhorn 不会因为新清单不再引用而自动删除，本次也没有清理它们。确认备份和新环境后另行决定旧资源的清理范围，不影响其他项目。切换后需重新初始化、导入 schema/演示数据、设置 Kibana 账号及导入所需媒体。
+仅 apply YAML 不会复制旧 emptyDir、创建 restic 快照、恢复数据库或重跑已完成 Job。
 
 ## 准备镜像和凭据
 
-先检查目标 context、工作节点架构/磁盘和已有同名资源。镜像分别使用 `vw_user/Dockerfile`、`vw_video/Dockerfile`、`vw_gateway/Dockerfile` 和 `async_service/Dockerfile`，构建上下文均为后端根目录；导入方式见 [父目录镜像说明](../README.md#构建与分发应用镜像)。清单默认镜像为 `videoweb/vw_user:k3s`、`videoweb/vw_video:k3s`、`videoweb/vw_gateway:k3s`、`videoweb/async_service:k3s`，须在两个工作节点的 containerd 中均可用，或替换为可拉取的仓库地址和标签。不加 `-trimpath`。
+先检查目标 context、工作节点架构/磁盘和已有同名资源。镜像分别使用 `vw_user/Dockerfile`、`vw_video/Dockerfile`、`vw_gateway/Dockerfile` 和 `async_service/Dockerfile`，构建上下文均为后端根目录。当前四份清单均从 `registry.home.arpa:5000/videoweb/` 拉取对应服务镜像，标签统一为 `v0.1.0`，主容器和初始化容器使用相同版本；用户已验证工作节点能够从该私有仓库拉取镜像。保留现有 `IfNotPresent` 策略，不加 `-trimpath`。
 
 在本目录被忽略的 `local/` 中准备：
 
@@ -123,6 +131,14 @@ kubectl -n videoweb create secret generic async-service-config --from-file=confi
 
 create 仅适用于首次创建，已有资源先核对归属和凭据，不盲目删除重建。更新 Secret 不会自动轮换已有账号密码或重新加载应用配置。
 
+### 完整 Secret 填写模板
+
+本机已生成被 Git 忽略的 `local/secrets.yaml`，包含当前默认方案全部 9 个 Secret：MySQL、Redis、RabbitMQ、ES 凭据、ES TLS 和四个应用配置。它不包含真实密码，敏感值使用 `<xxx>` 占位，证书使用 PEM 多行占位；此文件不随 Git 克隆分发。共享密码使用相同占位名称，填写时保持一致，应用不会从另一个 Secret 自动同步密码。
+
+使用这份完整模板时，先替换全部占位符和完整 PEM 材料，再创建命名空间并单独应用该文件即可；不再重复执行上文四个应用配置和 ES TLS 的 `create secret generic` 命令。`config.yaml` 已内嵌在对应 Secret 内，无须另外生成四份配置文件。保留现有分文件准备方式作为另一选择，避免同一 Secret 被不同配置来源反复覆盖。
+
+仅创建 Secret 不会在 ES 中设置 `kibana_system` 密码，也不完成数据库表结构初始化。填写后不要强制提交 `local/`；本次只验证占位模板的 YAML、Kubernetes 结构、引用和重复密码标记，未校验证书、真实凭据或访问集群。MongoDB 不在此模板中，按可选方案另行准备。
+
 ## 异步注销重试服务
 
 四个服务通过各自目录的 Dockerfile 分别构建镜像，并通过独立 Deployment 部署和更新。构建统一使用 `golang:1.25-bookworm`，每份 Dockerfile 固定编译本服务入口；复制兄弟模块仅为满足本地 `replace`，不需要 `SERVICE` 参数。
@@ -130,21 +146,21 @@ create 仅适用于首次创建，已有资源先核对归属和凭据，不盲�
 从后端仓库根目录分别执行以下命令，将 `<tag>` 替换为实际标签，并按父目录说明分发镜像：
 
 ```sh
-docker build --platform linux/amd64 -f vw_user/Dockerfile -t "videoweb/vw_user:<tag>" .
-docker build --platform linux/amd64 -f vw_video/Dockerfile -t "videoweb/vw_video:<tag>" .
-docker build --platform linux/amd64 -f vw_gateway/Dockerfile -t "videoweb/vw_gateway:<tag>" .
-docker build --platform linux/amd64 -f async_service/Dockerfile -t "videoweb/async_service:<tag>" .
+docker build --platform linux/amd64 -f vw_user/Dockerfile -t "registry.home.arpa:5000/videoweb/vw_user:<tag>" .
+docker build --platform linux/amd64 -f vw_video/Dockerfile -t "registry.home.arpa:5000/videoweb/vw_video:<tag>" .
+docker build --platform linux/amd64 -f vw_gateway/Dockerfile -t "registry.home.arpa:5000/videoweb/vw_gateway:<tag>" .
+docker build --platform linux/amd64 -f async_service/Dockerfile -t "registry.home.arpa:5000/videoweb/async_service:<tag>" .
 ```
 
-对应部署文件分别为 `20-vw-user.yaml`、`21-vw-video.yaml`、`22-vw-gateway.yaml` 和 `23-async-service.yaml`。清单当前使用 `:k3s` 标签；采用其他标签时同步修改对应文件中的 image，包括用户、视频和网关初始化容器中的同名镜像。独立部署仍须满足基础设施与下游服务依赖，首次启动顺序见下文。
+对应部署文件分别为 `20-vw-user.yaml`、`21-vw-video.yaml`、`22-vw-gateway.yaml` 和 `23-async-service.yaml`。上面的 `<tag>` 当前填写 `v0.1.0`，构建后按需推送到私有仓库；以后使用其他版本时同步修改对应清单中的 image，包括用户、视频和网关初始化容器中的同名镜像。独立部署仍须满足基础设施与下游服务依赖，首次启动顺序见下文。
 
 `config/23-async_service.example.yaml` 使用集群内 Consul、RabbitMQ 和 Jaeger 地址，不连接 MySQL、Redis、MongoDB 或 ES。其 `rabbit` 与用户配置的 `data.rabbit` 及 `rabbitmq-auth` 必须使用相同账号、密码、vhost。已有用户配置 Secret 需补上 `data.rabbit` 并重启用户服务，才能发送注销重试消息。用户配置原有 RPC 超时为 120 秒，与消费者 `retry.rpc_timeout` 保持一致。
 
 默认最多同时等待或执行 500 条任务；从消息接收时刻开始按 64、128、256、512、1024 秒退避，自动重试最多 5 次。Direct 交换机 `retry_exchange`、队列 `retry_queue1` 和绑定键 `retry_queue` 由应用声明，无需手工预建。
 
-异步 Deployment 使用单副本 Recreate、非 root 用户、独立配置 Secret 和磁盘型 tmp emptyDir，不挂载媒体卷。既有网络策略通过 `part-of: videoweb` 标签允许访问 RabbitMQ、Consul 和用户 RPC，无需额外开放入站端口。没有 Service 或 TCP 探针；Pod Running/Ready 只代表容器状态，订阅和真实注销仍需另行验证。启动或消费出错会退出，Kubernetes 会重启容器。
+异步 Deployment 使用单副本 Recreate、非 root 用户、独立配置 Secret 和独立 local-path tmp PVC，不挂载媒体卷。既有网络策略通过 `part-of: videoweb` 标签允许访问 RabbitMQ、Consul 和用户 RPC，无需额外开放入站端口。没有 Service 或 TCP 探针；Pod Running/Ready 只代表容器状态，订阅和真实注销仍需另行验证。启动或消费出错会退出，Kubernetes 会重启容器。
 
-停止进程会取消等待和 RPC，未确认消息交还 RabbitMQ；RabbitMQ 本身 Pod 重建会丢失 emptyDir 中的消息。当前没有自动补投或后台扫描恢复机制。
+停止进程会取消等待和 RPC，未确认消息交还 RabbitMQ；RabbitMQ 使用持久 PVC；节点磁盘丢失或消息未持久化仍需按消息服务语义和备份恢复，不能仅凭挂载 PVC 保证任务不丢失。当前没有自动补投或后台扫描恢复机制。
 
 ```sh
 kubectl -n videoweb logs deployment/async-service --tail=100
@@ -178,7 +194,7 @@ MySQL 仅创建 `videoweb`、`dtm_barrier` 数据库和应用账号，不再创�
 
 本次部署采用全新数据库，不迁移本机旧数据或媒体。需要准备与当前代码匹配的完整建表脚本及必要种子数据；仓库中针对旧库的增量迁移不能直接作为空库初始化脚本批量执行。表结构和屏障表尚未因此自动创建。
 
-应用 `10-mysql.yaml` 会在 `videoweb` 新建独立实例，不会移动、复用或删除 `infrastructure` 中的实例和数据。导入 schema、检查账号或后续排障时均以 `videoweb/mysql-0` 为目标。保留本方案的磁盘型 `emptyDir`，新实例的 Pod 重建后仍会丢失数据库数据；命名空间隔离不等于持久化或备份。
+应用 `10-mysql.yaml` 会在 `videoweb` 新建独立实例，不会移动、复用或删除 `infrastructure` 中的实例和数据。导入 schema、检查账号或后续排障时均以 `videoweb/mysql-0` 为目标。本方案使用 `mysql-data` local-path PVC，同节点 Pod 重建复用数据库；节点故障、PVC 删除和一致性恢复按存储与备份说明处理。
 
 然后启动 ES，交互设置 kibana_system 密码，与 Secret 中 kibana-password 保持一致，再启动 Kibana：
 
@@ -212,17 +228,16 @@ kubectl -n videoweb port-forward service/vw-gateway 8001:8001
 
 仅需要独立 MongoDB 实验环境时，准备 `mongodb-auth` Secret 的管理员密码、应用密码及 keyfile（`openssl rand -base64 756` 的完整输出），再单独应用 `90-mongodb.yaml` 和 `91-mongodb-init.yaml`。必须先运行初始化 Job，再等待 MongoDB 成为 primary/Ready。用户、视频和异步服务均不依赖这一流程；离线脚本不再校验业务 MongoDB 配置契约。
 
-## Pod 重建恢复
+## Pod 重建与恢复
 
-镜像升级或 rollout restart 会重建 Pod 并丢失对应数据。数据库记录、媒体和事务状态可能不再一致，不能承诺自动恢复。
+同一 local-path PVC 绑定保留时，镜像升级或 rollout restart 后继续使用原节点卷，不重新创建业务表、不清空 Redis 槽、不自动重置账号密码。初始化脚本仍只对空数据目录生效；不要因为 Pod 重建就无条件重跑初始化 Job。
 
-- MySQL：重新导入业务 schema、barrier 表和演示数据。
-- Redis：新空数据 Pod 需要重新分配槽，已完成的 Job 不会自动重跑。先保留日志并确认节点全新且无其他成员，再有选择地删除对应 Job 对象并重新应用 `12-redis-init.yaml`；不删除数据 Pod、命名空间或 PVC 代替修复。可选 MongoDB 如已部署，重建后的 rs0 初始化同样需人工处理。
-- Consul：检查用户、视频及 DTM 注册，必要时依次重启业务服务，同时接受业务 Pod 媒体数据丢失。
-- ES/Kibana：恢复所需索引和对象，重新设置 kibana_system 密码。RabbitMQ 消息/队列、DTM 未完成事务也会随各自 Pod 重建丢失。
-- 用户/视频：按需重新导入对应媒体文件，或重建匹配的演示数据，不能把缺失媒体当作接口完整可用。
+- MySQL、Redis、Consul、DTM、RabbitMQ、ES 和媒体数据优先复用原 PVC。Consul 注册仍要核查，Redis 仍需确认 cluster_state；挂载成功不等于业务就绪。
+- 节点磁盘丢失、误删 PVC 或需要迁移节点时，使用现有 VolSync/restic 备份恢复到新 PVC，按 [STORAGE.md](STORAGE.md) 核对应用一致性与权限。备份的恢复点决定可恢复范围，不提供零丢失或自动故障转移保证。
+- 空 PVC 全新启动：导入 schema/barrier，初始化单节点 Redis 槽，可选 MongoDB 初始化 rs0，设置 Kibana 账号；已有恢复数据按各服务恢复步骤核验，不能 reset/reconfig/清库。
+- Jaeger 内存 trace 不在 PVC 中；`/tmp` 和网关下载临时文件无需与业务媒体一同恢复。恢复媒体时保持数据库路径与文件目录一致。
 
-仅重复 apply -k 不会重跑完成的 Job，也不会恢复数据。部分旧数据/多成员状态需要人工检查，不执行 reset、reconfig 或自动清库。
+PVC/PV 和备份仓库都不随一次部署自动清理。尤其避免对含 PVC 的清单执行整体 `kubectl delete -f` 或 `delete -k` 作为“重启”。
 
 ## 离线校验
 
@@ -244,6 +259,8 @@ python deploy/k8s/single-node/test_manifests.py
 
 ## 参考
 
+当前存储约定以 local-path PVC 为准；以下日期段为历史验证记录，不能将旧 emptyDir 结论用于当前清单。本次调整依据用户提供的 VolSync/restic 验证记录，未操作远端存储或备份仓库。
+
 2026-12-18 将单节点方案的 Redis、Consul、DTM、Jaeger、Elasticsearch、Kibana 及可选 MongoDB 清单统一迁入 `videoweb`，同步更新服务 DNS、Secret 示例及命名空间、Redis/MongoDB 初始化 Job、NetworkPolicy、TLS SAN 要求、README 和离线校验。父目录多节点方案及集群现有 `infrastructure` 资源未修改或删除；本次未部署、备份或迁移其 `emptyDir` 数据。
 
 2026-12-16 项目 MySQL 调整为 `videoweb` 中的独立实例，初始化 ConfigMap、两个 Service、凭据示例和用户/视频连接地址同步更新；其他中间件位置不变。Kustomize、引用及官方 v1.35 OpenAPI 离线检查通过（15 份清单、36 个资源、13 个工作负载、4 份配置），15 项离线测试通过，覆盖命名空间、凭据引用和同命名空间网络策略。未连接集群、导入 schema 或迁移既有数据。
@@ -252,7 +269,9 @@ python deploy/k8s/single-node/test_manifests.py
 
 2026-12-14 补充 Namespace/NetworkPolicy 字段与 Gateway API 用途说明，并为单节点 YAML 清单及应用示例添加数字前缀；Kustomize、脚本和本文路径同步更新，`kustomization.yaml`、运行配置及资源名称保持不变。Kustomize、官方 v1.35 OpenAPI 与 12 项离线回归通过；对比重命名前后的全部 46 个资源文档（含可选清单与凭据示例）和 4 份应用配置，解析后内容一致，网络放行规则未改变。没有连接集群、安装入口控制器或部署 Gateway API。
 
-- [Kubernetes emptyDir](https://kubernetes.io/docs/concepts/storage/volumes/#emptydir)
+- [Kubernetes 持久卷](https://kubernetes.io/docs/concepts/storage/persistent-volumes/)
+- [Local Path Provisioner](https://github.com/rancher/local-path-provisioner)
+- [VolSync restic](https://volsync.readthedocs.io/en/stable/usage/restic/index.html)
 - [Kubernetes StatefulSet](https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/)
 - [Redis CLUSTER ADDSLOTSRANGE](https://redis.io/docs/latest/commands/cluster-addslotsrange/)
 - [Kubernetes NetworkPolicy](https://kubernetes.io/docs/concepts/services-networking/network-policies/)

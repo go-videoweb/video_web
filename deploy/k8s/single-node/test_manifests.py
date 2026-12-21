@@ -1,4 +1,4 @@
-"""验证学习环境的临时存储约束，不调用 kubectl 或连接外部服务。"""
+"""验证 local-path 持久卷、引用和单实例约束，不调用集群或外部服务。"""
 
 import copy
 import importlib.util
@@ -12,7 +12,7 @@ CHECKS = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(CHECKS)
 
 
-class EphemeralStorageTests(unittest.TestCase):
+class LocalPathStorageTests(unittest.TestCase):
     """从真实清单构造回归场景，避免仅检查不存在业务约束的空模板。"""
 
     def setUp(self):
@@ -20,19 +20,21 @@ class EphemeralStorageTests(unittest.TestCase):
         self.mysql = next(doc for doc in CHECKS.load_documents(ROOT / "10-mysql.yaml") if doc["kind"] == "StatefulSet")
         self.gateway = next(doc for doc in CHECKS.load_documents(ROOT / "22-vw-gateway.yaml") if doc["kind"] == "Deployment")
 
-    def test_current_manifests_use_ephemeral_storage(self):
-        """当前所有清单满足约束，包括数据目录挂载和 Secret/ConfigMap。"""
-        resources = CHECKS.load_documents(ROOT / "kustomization.yaml")[0]["resources"]
+    def test_current_manifests_use_local_path_storage(self):
+        """当前所有清单及可选 MongoDB 满足 PVC 声明、引用和挂载约束。"""
+        resources = CHECKS.load_documents(ROOT / "kustomization.yaml")[0]["resources"] + ["90-mongodb.yaml", "91-mongodb-init.yaml"]
+        documents = [doc for resource in resources for doc in CHECKS.load_documents(ROOT / resource)]
+        CHECKS.validate_storage_references(documents)
         for resource in resources:
             for document in CHECKS.load_documents(ROOT / resource):
                 with self.subTest(resource=resource, name=document["metadata"]["name"]):
-                    CHECKS.validate_ephemeral_storage(document)
+                    CHECKS.validate_local_storage(document)
 
-    def test_rejects_persistent_storage_resources(self):
-        """拒绝在聚合清单中重新引入 StorageClass、PV 或 PVC。"""
-        for kind in ("StorageClass", "PersistentVolume", "PersistentVolumeClaim"):
-            with self.subTest(kind=kind), self.assertRaisesRegex(ValueError, "Persistent storage resource"):
-                CHECKS.validate_ephemeral_storage({"kind": kind, "metadata": {"name": "old-storage"}})
+    def test_rejects_cluster_storage_resources(self):
+        """使用已有 local-path，不由项目重定义 StorageClass 或静态 PV。"""
+        for kind in ("StorageClass", "PersistentVolume"):
+            with self.subTest(kind=kind), self.assertRaisesRegex(ValueError, "Unexpected storage administration"):
+                CHECKS.validate_local_storage({"kind": kind, "metadata": {"name": "old-storage"}})
 
     def test_all_workloads_prefer_worker_without_pinning(self):
         """默认及可选工作负载均优先选择带偏好标签的节点，保留其他 heavy 节点资格。"""
@@ -65,53 +67,101 @@ class EphemeralStorageTests(unittest.TestCase):
                 CHECKS.validate_worker_placement(document)
 
     def test_rejects_volume_claim_templates(self):
-        """拒绝 StatefulSet 重新创建声明模板，即使模板列表为空。"""
+        """PVC 使用独立资源，禁止改为会生成另一组名称的声明模板。"""
         self.mysql["spec"]["volumeClaimTemplates"] = []
-        with self.assertRaisesRegex(ValueError, "Persistent claim templates"):
-            CHECKS.validate_ephemeral_storage(self.mysql)
+        with self.assertRaisesRegex(ValueError, "Use explicit PVC resources"):
+            CHECKS.validate_local_storage(self.mysql)
 
-    def test_rejects_pvc_hostpath_and_csi_sources(self):
-        """拒绝 PVC、hostPath 和 CSI，不能绕过 Pod 局部存储边界。"""
-        for source in ("persistentVolumeClaim", "hostPath", "csi"):
+    def test_rejects_ephemeral_hostpath_and_csi_sources(self):
+        """拒绝回退 emptyDir 或直接挂载 hostPath/CSI 绕过 PVC 管理。"""
+        for source in ("emptyDir", "hostPath", "csi"):
             document = copy.deepcopy(self.mysql)
             document["spec"]["template"]["spec"]["volumes"] = [{"name": "data", source: {}}]
-            with self.subTest(source=source), self.assertRaisesRegex(ValueError, "Non-ephemeral volume"):
-                CHECKS.validate_ephemeral_storage(document)
+            with self.subTest(source=source), self.assertRaisesRegex(ValueError, "Non-PVC storage source"):
+                CHECKS.validate_local_storage(document)
 
-    def test_rejects_memory_backed_data(self):
-        """数据库卷必须使用磁盘型 emptyDir，不能意外改为占用内存的 tmpfs。"""
-        volumes = self.mysql["spec"]["template"]["spec"]["volumes"]
-        next(volume for volume in volumes if volume["name"] == "data")["emptyDir"]["medium"] = "Memory"
-        with self.assertRaisesRegex(ValueError, "Memory-backed volume"):
-            CHECKS.validate_ephemeral_storage(self.mysql)
+    def test_rejects_wrong_pvc_contract(self):
+        """拒绝其他存储类、RWX、缺失容量或静态绑定，防止意外回到旧方案。"""
+        original = next(doc for doc in CHECKS.load_documents(ROOT / "10-mysql.yaml") if doc["kind"] == "PersistentVolumeClaim")
+        for scenario in ("storage_class", "access_mode", "size", "pin", "block"):
+            document = copy.deepcopy(original)
+            spec = document["spec"]
+            if scenario == "storage_class":
+                spec["storageClassName"] = "videoweb-longhorn"
+            elif scenario == "access_mode":
+                spec["accessModes"] = ["ReadWriteMany"]
+            elif scenario == "size":
+                del spec["resources"]
+            elif scenario == "pin":
+                spec["volumeName"] = "old-volume"
+            else:
+                spec["volumeMode"] = "Block"
+            with self.subTest(scenario=scenario), self.assertRaises(ValueError):
+                CHECKS.validate_local_storage(document)
+
+    def test_rejects_missing_or_foreign_pvc(self):
+        """引用必须能在同命名空间找到，不能因名称相同而误认其他命名空间的卷。"""
+        documents = CHECKS.load_documents(ROOT / "10-mysql.yaml")
+        for foreign in (False, True):
+            candidate = copy.deepcopy(documents)
+            claim = next(doc for doc in candidate if doc["kind"] == "PersistentVolumeClaim")
+            if foreign:
+                claim["metadata"]["namespace"] = "another-project"
+            else:
+                candidate.remove(claim)
+            with self.subTest(foreign=foreign), self.assertRaises(ValueError):
+                CHECKS.validate_storage_references(candidate)
+
+    def test_rejects_changed_claim_reference(self):
+        """服务媒体卷不得误接到另一个服务的卷，临时卷不能只读。"""
+        for scenario in ("shared", "read_only"):
+            document = copy.deepcopy(self.gateway)
+            volume = next(v for v in document["spec"]["template"]["spec"]["volumes"] if v["name"] == "resources")
+            if scenario == "shared":
+                volume["persistentVolumeClaim"]["claimName"] = "vw-video-resources"
+            else:
+                volume["persistentVolumeClaim"]["readOnly"] = True
+            with self.subTest(scenario=scenario), self.assertRaises(ValueError):
+                CHECKS.validate_local_storage(document)
+
+    def test_rejects_unreferenced_claim_and_rolling_updates(self):
+        """防止孤立声明，以及两个 Pod 在更新时同时写同一个本地卷。"""
+        documents = CHECKS.load_documents(ROOT / "10-mysql.yaml")
+        extra = copy.deepcopy(next(doc for doc in documents if doc["kind"] == "PersistentVolumeClaim"))
+        extra["metadata"]["name"] = "unused-data"
+        with self.assertRaisesRegex(ValueError, "Unused PVC"):
+            CHECKS.validate_storage_references(documents + [extra])
+        self.gateway["spec"]["strategy"]["type"] = "RollingUpdate"
+        with self.assertRaisesRegex(ValueError, "PVC deployment strategy"):
+            CHECKS.validate_local_storage(self.gateway)
 
     def test_rejects_missing_database_volume(self):
         """数据卷缺失时失败，避免数据库静默写入容器可写层。"""
         pod = self.mysql["spec"]["template"]["spec"]
         pod["volumes"] = [volume for volume in pod["volumes"] if volume["name"] != "data"]
-        with self.assertRaisesRegex(ValueError, "Missing data emptyDir"):
-            CHECKS.validate_ephemeral_storage(self.mysql)
+        with self.assertRaisesRegex(ValueError, "Missing or changed PVC"):
+            CHECKS.validate_local_storage(self.mysql)
 
     def test_rejects_missing_media_volume(self):
-        """网关资源目录也必须显式使用本 Pod 的 emptyDir。"""
+        """网关资源目录必须显式使用稳定名称的独立 PVC。"""
         pod = self.gateway["spec"]["template"]["spec"]
         pod["volumes"] = [volume for volume in pod["volumes"] if volume["name"] != "resources"]
-        with self.assertRaisesRegex(ValueError, "Missing data emptyDir"):
-            CHECKS.validate_ephemeral_storage(self.gateway)
+        with self.assertRaisesRegex(ValueError, "Missing or changed PVC"):
+            CHECKS.validate_local_storage(self.gateway)
 
     def test_rejects_unmounted_data_volume(self):
-        """只声明而不挂载数据卷不能算完成存储切换。"""
+        """只声明而不挂载数据卷不能算完成持久化。"""
         container = self.mysql["spec"]["template"]["spec"]["containers"][0]
         container["volumeMounts"] = [mount for mount in container["volumeMounts"] if mount["name"] != "data"]
-        with self.assertRaisesRegex(ValueError, "Unmounted data emptyDir"):
-            CHECKS.validate_ephemeral_storage(self.mysql)
+        with self.assertRaisesRegex(ValueError, "Unmounted PVC"):
+            CHECKS.validate_local_storage(self.mysql)
 
     def test_rejects_multiple_replicas(self):
         """单节点方案拒绝增加 StatefulSet 或业务 Deployment 副本。"""
         for document in (self.mysql, self.gateway):
             document["spec"]["replicas"] = 2
             with self.subTest(kind=document["kind"]), self.assertRaisesRegex(ValueError, "Single-node replicas"):
-                CHECKS.validate_ephemeral_storage(document)
+                CHECKS.validate_local_storage(document)
 
     def test_single_node_protocol_contracts(self):
         """Redis 保留 Cluster 协议且只分配一个节点。"""
@@ -141,7 +191,8 @@ class EphemeralStorageTests(unittest.TestCase):
         self.assertEqual(
             {(doc["kind"], doc["metadata"]["name"]) for doc in documents},
             {("ConfigMap", "mysql-bootstrap"), ("Service", "mysql"),
-             ("Service", "mysql-headless"), ("StatefulSet", "mysql")},
+             ("Service", "mysql-headless"), ("StatefulSet", "mysql"),
+             ("PersistentVolumeClaim", "mysql-data")},
         )
         for document in documents:
             self.assertEqual(document["metadata"]["namespace"], "videoweb")

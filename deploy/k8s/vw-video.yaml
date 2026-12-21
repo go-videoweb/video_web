@@ -42,7 +42,7 @@ spec:
         -
           name: "vw-video"
           imagePullPolicy: "IfNotPresent"
-          image: "videoweb/vw_video:k3s"
+          image: "registry.home.arpa:5000/videoweb/vw_video:v0.1.0"
           command:
             - "/app/service"
           args:
@@ -133,7 +133,7 @@ spec:
       initContainers:
         -
           name: "prepare-resources"
-          image: "videoweb/vw_video:k3s"
+          image: "registry.home.arpa:5000/videoweb/vw_video:v0.1.0"
           command:
             - "sh"
             - "-ec"

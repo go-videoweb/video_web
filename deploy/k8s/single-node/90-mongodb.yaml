@@ -1,5 +1,5 @@
 # 单成员 rs0，支持事务但不具备 MongoDB 副本集容错；密钥只调整容器内副本权限。
-# 数据仅保留在当前 Pod 的磁盘型 emptyDir；Pod 重建会清空，不创建 PVC。
+# 数据使用本清单声明的 local-path PVC；Pod 重建不清空，节点故障仍需 VolSync/restic 恢复。
 apiVersion: "v1"
 kind: "ConfigMap"
 metadata:
@@ -181,10 +181,9 @@ spec:
       volumes:
         -
           name: "data"
-          # 磁盘型 Pod 临时卷，同一 Pod 内容器重启通常保留，删除/驱逐/重建 Pod 后丢失，不能跨 Pod 共享。
-          # sizeLimit=10Gi 是使用上限，不预分配或预留磁盘；节点磁盘压力仍可能导致驱逐。
-          emptyDir:
-            sizeLimit: "10Gi"
+          # 独立 local-path PVC；Pod 重建继续挂载原卷，绑定节点故障需恢复备份。
+          persistentVolumeClaim:
+            claimName: "mongodb-data"
         -
           name: "key-source"
           # 只投射 keyfile 项，由 initContainer 复制后调整权限；不修改 Secret 的原始投射文件。
@@ -196,8 +195,9 @@ spec:
                 path: "keyfile"
         -
           name: "keyfile"
-          # 仅保存复制后的 keyfile，与该 Pod 同生命周期；Secret 原件不在此卷，Pod 重建会重新复制。
-          emptyDir: {}
+          # 独立 local-path PVC；Pod 重建继续挂载原卷，绑定节点故障需恢复备份。
+          persistentVolumeClaim:
+            claimName: "mongodb-keyfile"
         -
           name: "bootstrap"
           # 挂载本清单的数据库初始化脚本；脚本仅在空数据目录初始化时执行，不是已有库的升级迁移。
@@ -227,8 +227,52 @@ spec:
               readOnly: true
             -
               name: "keyfile"
-              # initContainer 将 keyfile 复制到独立 emptyDir，再设置 MongoDB 所需权限。
+              # initContainer 从 Secret 更新 keyfile PVC 副本，再设置 999:999/0400 权限。
               mountPath: "/target"
-  # 关联上方 Headless Service，为 Pod 提供稳定 DNS/身份；稳定名称不代表 emptyDir 数据会保留。
+  # Headless Service 提供稳定 DNS/身份，数据由独立 PVC 保留；不能自动跨节点迁移。
   serviceName: "mongodb-headless"
   podManagementPolicy: "Parallel"
+
+---
+# mongodb-data：由集群已有 local-path StorageClass 动态制备，不创建或修改 StorageClass。
+# ReadWriteOnce 表示同一节点读写；首次绑定遵循现有 StorageClass 的绑定策略。
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mongodb-data
+  namespace: videoweb
+  labels:
+    app.kubernetes.io/name: mongodb
+    app.kubernetes.io/part-of: videoweb
+    # 备份范围提示，不会单独触发 VolSync；scratch/credential 通常不纳入业务备份。
+    videoweb.io/backup-scope: data
+spec:
+  storageClassName: local-path
+  accessModes: [ReadWriteOnce]
+  volumeMode: Filesystem
+  resources:
+    requests:
+      # 容量请求；local-path 是否限制实际用量取决于 provisioner/底层文件系统。
+      storage: 10Gi
+
+---
+# mongodb-keyfile：由集群已有 local-path StorageClass 动态制备，不创建或修改 StorageClass。
+# ReadWriteOnce 表示同一节点读写；首次绑定遵循现有 StorageClass 的绑定策略。
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mongodb-keyfile
+  namespace: videoweb
+  labels:
+    app.kubernetes.io/name: mongodb
+    app.kubernetes.io/part-of: videoweb
+    # 备份范围提示，不会单独触发 VolSync；scratch/credential 通常不纳入业务备份。
+    videoweb.io/backup-scope: credential
+spec:
+  storageClassName: local-path
+  accessModes: [ReadWriteOnce]
+  volumeMode: Filesystem
+  resources:
+    requests:
+      # 容量请求；local-path 是否限制实际用量取决于 provisioner/底层文件系统。
+      storage: 16Mi

@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -55,31 +56,83 @@ def run_check(command, source=None):
     return result.stdout
 
 
-def validate_ephemeral_storage(document):
-    """校验学习环境只使用 Pod 局部磁盘卷，拒绝持久卷、主机目录和内存盘回退。
-    输入：单个 Kubernetes 资源；非工作负载只检查是否声明持久存储资源。
-    输出：约束满足时返回 None，否则抛出 ValueError；不读取数据或访问集群。
-    """
+# 显式命名的 PVC 保持跨 Pod 的稳定引用，便于已有 VolSync 按 sourcePVC 备份。
+STORAGE_VOLUMES = {
+    "mysql": {"data": "mysql-data"},
+    "redis": {"data": "redis-data"},
+    "consul": {"data": "consul-data"},
+    "dtm": {"data": "dtm-data"},
+    "rabbitmq": {"data": "rabbitmq-data"},
+    "elasticsearch": {"data": "elasticsearch-data"},
+    "mongodb": {"data": "mongodb-data", "keyfile": "mongodb-keyfile"},
+    "vw-user": {"resources": "vw-user-resources", "tmp": "vw-user-tmp"},
+    "vw-video": {"resources": "vw-video-resources", "tmp": "vw-video-tmp"},
+    "vw-gateway": {"resources": "vw-gateway-resources", "tmp": "vw-gateway-tmp"},
+    "async-service": {"tmp": "async-service-tmp"},
+}
+
+
+def validate_local_storage(document):
+    """校验 local-path/RWO 卷、稳定引用与单副本，不读取磁盘或调用集群。"""
     kind = document["kind"]
     name = document["metadata"]["name"]
-    require(kind not in ("StorageClass", "PersistentVolume", "PersistentVolumeClaim"), f"Persistent storage resource: {name}")
+    require(kind not in ("StorageClass", "PersistentVolume"), f"Unexpected storage administration: {name}")
+    if kind == "PersistentVolumeClaim":
+        spec = document["spec"]
+        require(document["metadata"].get("namespace") == "videoweb", f"PVC namespace: {name}")
+        require(spec.get("storageClassName") == "local-path", f"PVC storage class: {name}")
+        require(spec.get("accessModes") == ["ReadWriteOnce"], f"PVC access mode: {name}")
+        require(spec.get("volumeMode", "Filesystem") == "Filesystem", f"PVC volume mode: {name}")
+        require("volumeName" not in spec and "selector" not in spec, f"Manually pinned PVC: {name}")
+        size = spec.get("resources", {}).get("requests", {}).get("storage")
+        require(isinstance(size, str) and re.fullmatch(r"[1-9][0-9]*(Ki|Mi|Gi|Ti)", size) is not None, f"PVC capacity: {name}")
+        return
     if kind not in ("Deployment", "StatefulSet", "Job"):
         return
     spec = document["spec"]
     if kind in ("Deployment", "StatefulSet"):
         require(spec.get("replicas") == 1, f"Single-node replicas: {name}")
-    require("volumeClaimTemplates" not in spec, f"Persistent claim templates: {name}")
+    require("volumeClaimTemplates" not in spec, f"Use explicit PVC resources: {name}")
     pod = spec["template"]["spec"]
     volumes = {volume["name"]: volume for volume in pod.get("volumes", [])}
     for volume in volumes.values():
         sources = set(volume) - {"name"}
-        require(len(sources) == 1 and sources <= {"emptyDir", "secret", "configMap"}, f"Non-ephemeral volume: {name}/{volume['name']}")
-        if "emptyDir" in volume:
-            require(volume["emptyDir"].get("medium", "") == "", f"Memory-backed volume: {name}/{volume['name']}")
-    expected = {"data"} if kind == "StatefulSet" else {"resources", "tmp"} if name.startswith("vw-") else set()
-    require(all("emptyDir" in volumes.get(key, {}) for key in expected), f"Missing data emptyDir: {name}")
-    mounted = {mount["name"] for container in pod["containers"] for mount in container.get("volumeMounts", [])}
-    require(expected <= mounted, f"Unmounted data emptyDir: {name}")
+        require(len(sources) == 1 and sources <= {"persistentVolumeClaim", "secret", "configMap"}, f"Non-PVC storage source: {name}/{volume['name']}")
+    expected = STORAGE_VOLUMES.get(name, {})
+    for volume_name, claim in expected.items():
+        reference = volumes.get(volume_name, {}).get("persistentVolumeClaim", {})
+        require(reference.get("claimName") == claim and not reference.get("readOnly"), f"Missing or changed PVC: {name}/{volume_name}")
+    actual = {key for key, volume in volumes.items() if "persistentVolumeClaim" in volume}
+    require(actual == set(expected), f"Unexpected PVC mount: {name}")
+    mounts = [mount for container in pod["containers"] for mount in container.get("volumeMounts", [])]
+    require(set(expected) <= {mount["name"] for mount in mounts}, f"Unmounted PVC: {name}")
+    writable = {mount["name"] for mount in mounts if not mount.get("readOnly")}
+    require(set(expected) - {"keyfile"} <= writable, f"Unmounted writable PVC: {name}")
+    if name == "mongodb":
+        require(any(mount["name"] == "keyfile" and mount.get("readOnly") for mount in mounts), "MongoDB keyfile must be read-only in main container")
+        init_mounts = [mount for container in pod.get("initContainers", []) for mount in container.get("volumeMounts", [])]
+        require(any(mount["name"] == "keyfile" and not mount.get("readOnly") for mount in init_mounts), "MongoDB keyfile requires writable init mount")
+    if kind == "Deployment" and expected:
+        require(spec.get("strategy", {}).get("type") == "Recreate", f"PVC deployment strategy: {name}")
+
+
+def validate_storage_references(documents):
+    """同命名空间 PVC 必须存在且独立使用，防止跨服务误共享或默认聚合遗漏。"""
+    claims = {(doc["metadata"].get("namespace"), doc["metadata"]["name"]): doc for doc in documents if doc["kind"] == "PersistentVolumeClaim"}
+    require(len(claims) == sum(doc["kind"] == "PersistentVolumeClaim" for doc in documents), "Duplicate PVC identity")
+    used = set()
+    for document in documents:
+        validate_local_storage(document)
+        if document["kind"] not in ("Deployment", "StatefulSet", "Job"):
+            continue
+        for volume in document["spec"]["template"]["spec"].get("volumes", []):
+            if "persistentVolumeClaim" not in volume:
+                continue
+            key = (document["metadata"]["namespace"], volume["persistentVolumeClaim"]["claimName"])
+            require(key in claims, f"Missing same-namespace PVC: {key}")
+            require(key not in used, f"PVC shared by workloads: {key}")
+            used.add(key)
+    require(used == set(claims), "Unused PVC declaration")
 
 
 def validate_worker_placement(document):
@@ -106,7 +159,7 @@ def validate_worker_placement(document):
 
 
 def main():
-    """检查引用、调度、临时卷、配置契约和可选 shell 语法，输出检查数量。"""
+    """检查引用、调度、local-path 卷、配置契约和可选 shell 语法，输出检查数量。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--kubectl", default="kubectl")
     parser.add_argument("--shell", help="可选的 bash 可执行文件路径，仅通过 -n 检查语法")
@@ -120,8 +173,10 @@ def main():
     rendered = list(yaml.load_all(run_check([args.kubectl, "kustomize", str(ROOT)]), Loader=UniqueKeyLoader))
     require(set(identities) == {(doc["kind"], doc["metadata"].get("namespace"), doc["metadata"]["name"]) for doc in rendered}, "Kustomize namespace/resource mismatch")
     for document in documents + rendered:
-        validate_ephemeral_storage(document)
+        validate_local_storage(document)
         validate_worker_placement(document)
+    validate_storage_references(documents)
+    validate_storage_references(rendered)
     namespace_documents = load_documents(ROOT / "00-namespace.yaml")
     require([doc["metadata"]["name"] for doc in namespace_documents] == ["videoweb"], "Single-node namespace scope")
     # 默认和可选清单、凭据示例均统一到项目命名空间；不再在本目录创建 infrastructure 对象。
@@ -134,6 +189,9 @@ def main():
             if doc["kind"] in ("Deployment", "StatefulSet", "Job"):
                 labels = doc["spec"]["template"].get("metadata", {}).get("labels", {})
                 require(labels.get("app.kubernetes.io/part-of") == "videoweb", f"NetworkPolicy project label: {path.name}/{doc['metadata']['name']}")
+    # 可选 MongoDB 的数据/keyfile PVC 与默认资源一并验证；不让默认部署依赖 MongoDB。
+    optional = load_documents(ROOT / "90-mongodb.yaml") + load_documents(ROOT / "91-mongodb-init.yaml")
+    validate_storage_references(documents + optional)
     if args.schema:
         from jsonschema import Draft4Validator
 
@@ -144,7 +202,7 @@ def main():
             for key, definition in definitions.items()
             for gvk in definition.get("x-kubernetes-group-version-kind", [])
         }
-        for doc in rendered + load_documents(ROOT / "01-secrets.example.yaml"):
+        for doc in rendered + optional + load_documents(ROOT / "01-secrets.example.yaml"):
             group, version = doc["apiVersion"].split("/") if "/" in doc["apiVersion"] else ("", doc["apiVersion"])
             key = kinds[(group, version, doc["kind"])]
             Draft4Validator({"$ref": "#/definitions/" + key, "definitions": definitions}).validate(doc)
@@ -244,7 +302,7 @@ def main():
     worker = next(doc for doc in workloads if doc["metadata"]["name"] == "async-service")
     require(worker["spec"]["strategy"]["type"] == "Recreate", "Async update strategy")
     container = worker["spec"]["template"]["spec"]["containers"][0]
-    require(container["image"] == "videoweb/async_service:k3s", "Async image")
+    require(container["image"] == "registry.home.arpa:5000/videoweb/async_service:v0.1.0", "Async image")
     require(container["args"] == ["-conf", "/etc/videoweb/config.yaml"], "Async config path")
     require(not container.get("ports"), "Async has no listening ports")
     redis_init = load_documents(ROOT / "12-redis-init.yaml")[0]

@@ -1,5 +1,5 @@
 # 在 videoweb 新建项目专用 MySQL，不复用 infrastructure 中的实例；仍需导入业务表、种子数据和 DTM barrier 表。
-# 数据仅保留在当前 Pod 的磁盘型 emptyDir；Pod 重建会清空，不创建 PVC。
+# 数据使用本清单声明的 local-path PVC；Pod 重建不清空，节点故障仍需 VolSync/restic 恢复。
 apiVersion: "v1"
 kind: "ConfigMap"
 metadata:
@@ -175,15 +175,36 @@ spec:
       volumes:
         -
           name: "data"
-          # 磁盘型 Pod 临时卷，同一 Pod 内容器重启通常保留，删除/驱逐/重建 Pod 后丢失，不能跨 Pod 共享。
-          # sizeLimit=10Gi 是使用上限，不预分配或预留磁盘；节点磁盘压力仍可能导致驱逐。
-          emptyDir:
-            sizeLimit: "10Gi"
+          # 独立 local-path PVC；Pod 重建继续挂载原卷，绑定节点故障需恢复备份。
+          persistentVolumeClaim:
+            claimName: "mysql-data"
         -
           name: "bootstrap"
           # 挂载本清单的数据库初始化脚本；脚本仅在空数据目录初始化时执行，不是已有库的升级迁移。
           configMap:
             name: "mysql-bootstrap"
-  # 关联上方 Headless Service，为 Pod 提供稳定 DNS/身份；稳定名称不代表 emptyDir 数据会保留。
+  # Headless Service 提供稳定 DNS/身份，数据由独立 PVC 保留；不能自动跨节点迁移。
   serviceName: "mysql-headless"
   podManagementPolicy: "Parallel"
+
+---
+# mysql-data：由集群已有 local-path StorageClass 动态制备，不创建或修改 StorageClass。
+# ReadWriteOnce 表示同一节点读写；首次绑定遵循现有 StorageClass 的绑定策略。
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mysql-data
+  namespace: videoweb
+  labels:
+    app.kubernetes.io/name: mysql
+    app.kubernetes.io/part-of: videoweb
+    # 备份范围提示，不会单独触发 VolSync；scratch/credential 通常不纳入业务备份。
+    videoweb.io/backup-scope: data
+spec:
+  storageClassName: local-path
+  accessModes: [ReadWriteOnce]
+  volumeMode: Filesystem
+  resources:
+    requests:
+      # 容量请求；local-path 是否限制实际用量取决于 provisioner/底层文件系统。
+      storage: 10Gi

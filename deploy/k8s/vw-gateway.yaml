@@ -47,7 +47,7 @@ spec:
         -
           name: "vw-gateway"
           imagePullPolicy: "IfNotPresent"
-          image: "videoweb/vw_gateway:k3s"
+          image: "registry.home.arpa:5000/videoweb/vw_gateway:v0.1.0"
           command:
             - "/app/service"
           args:
@@ -141,7 +141,7 @@ spec:
       initContainers:
         -
           name: "prepare-resources"
-          image: "videoweb/vw_gateway:k3s"
+          image: "registry.home.arpa:5000/videoweb/vw_gateway:v0.1.0"
           command:
             - "sh"
             - "-ec"

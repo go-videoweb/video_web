@@ -78,7 +78,7 @@ docker build --platform linux/amd64 -f vw_gateway/Dockerfile -t "videoweb/vw_gat
 docker save -o videoweb-images.tar "videoweb/vw_user:<tag>" "videoweb/vw_video:<tag>" "videoweb/vw_gateway:<tag>"
 ```
 
-将归档传到两个工作节点，分别执行 `sudo k3s ctr images import videoweb-images.tar`。本机 Docker 镜像不会自动出现在 k3s containerd 中。另一种方式是推送到可访问的私有仓库，同时修改 Deployment 的主容器和 initContainer 镜像，或通过 Kustomize images 统一替换；私有仓库凭据位于 `videoweb`。固定的 `k3s` 标签仅用于首次开发，升级应使用新的唯一标签或 digest，避免 IfNotPresent 继续使用旧镜像。
+当前清单的业务镜像统一为 `registry.home.arpa:5000/videoweb/<服务名>:v0.1.0`，主容器和 initContainer 使用相同版本。用户已验证工作节点可从该仓库拉取；以上本地构建/导出示例若用于当前清单，应使用相同的完整仓库名称和版本。也可将归档传到两个工作节点，分别执行 `sudo k3s ctr images import videoweb-images.tar`；本机 Docker 镜像不会自动出现在 k3s containerd 中。升级时同步修改主容器和 initContainer 镜像，或通过 Kustomize images 统一替换；使用新的唯一标签或 digest，避免 IfNotPresent 继续使用旧镜像。
 
 ### pull 成功但 build 认证超时
 
