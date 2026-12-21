@@ -59,7 +59,7 @@ Redis **不是 standalone 协议**：现有 Go 应用使用 `redis.ClusterClient
 
 ## 本地持久卷与备份
 
-每个数据/媒体卷、`/tmp` 卷均声明为独立的 `local-path`、`ReadWriteOnce`、Filesystem PVC，PVC 和使用它的工作负载位于同一个 YAML 文件，单独 apply 对应服务即可创建其卷。StatefulSet 使用显式 `persistentVolumeClaim.claimName`，不新增 `volumeClaimTemplates`，以保持清晰稳定的 VolSync sourcePVC 名称。默认部署 13 个 PVC，可选 MongoDB 另有 2 个；完整容量、挂载路径与备份范围见 [存储和备份说明](STORAGE.md)。
+每个数据/媒体卷、`/tmp` 卷均声明为独立的 `local-path`、`ReadWriteOnce`、Filesystem PVC，PVC 和使用它的工作负载位于同一个 YAML 文件，单独 apply 对应服务即可创建其卷。StatefulSet 使用显式 `persistentVolumeClaim.claimName`，不新增 `volumeClaimTemplates`，以保持清晰稳定的 VolSync sourcePVC 名称。默认部署 13 个 PVC，可选 MongoDB 另有 2 个；完整容量、挂载路径与备份范围见 [存储和备份说明](docs/STORAGE.md)。
 
 同一 PVC 的 Pod/容器重启、Deployment 更新、StatefulSet 重建不会主动清空卷。local-path 使用节点本地磁盘，不提供复制或跨节点故障转移；首次制备通常按现有 StorageClass 的 `WaitForFirstConsumer` 选择节点，绑定后 PV 节点亲和限制 Pod 继续使用原节点。节点离线时可能 Pending，需按现有 VolSync/restic 流程恢复到新节点 PVC。容量是请求值，不等于可强制执行的目录配额。
 
@@ -171,6 +171,8 @@ kubectl -n videoweb exec rabbitmq-0 -- rabbitmqctl list_queues -p video_web name
 
 ## 首次启动
 
+首次建表可使用本机 `local/02-videoweb.sh`、`local/03-dtm-barrier.sh` 及对应无数据 SQL。ConfigMap/Secret 创建、MySQL 追加挂载、执行顺序及验收步骤见 [MySQL 初始化说明](docs/MYSQL-INIT.md)。当前 `10-mysql.yaml` 尚未接入这两份脚本；需要自动初始化时，先按该文档配置，再启动空数据目录的 MySQL。
+
 先准备基础设施：
 
 ```sh
@@ -233,7 +235,7 @@ kubectl -n videoweb port-forward service/vw-gateway 8001:8001
 同一 local-path PVC 绑定保留时，镜像升级或 rollout restart 后继续使用原节点卷，不重新创建业务表、不清空 Redis 槽、不自动重置账号密码。初始化脚本仍只对空数据目录生效；不要因为 Pod 重建就无条件重跑初始化 Job。
 
 - MySQL、Redis、Consul、DTM、RabbitMQ、ES 和媒体数据优先复用原 PVC。Consul 注册仍要核查，Redis 仍需确认 cluster_state；挂载成功不等于业务就绪。
-- 节点磁盘丢失、误删 PVC 或需要迁移节点时，使用现有 VolSync/restic 备份恢复到新 PVC，按 [STORAGE.md](STORAGE.md) 核对应用一致性与权限。备份的恢复点决定可恢复范围，不提供零丢失或自动故障转移保证。
+- 节点磁盘丢失、误删 PVC 或需要迁移节点时，使用现有 VolSync/restic 备份恢复到新 PVC，按 [STORAGE.md](docs/STORAGE.md) 核对应用一致性与权限。备份的恢复点决定可恢复范围，不提供零丢失或自动故障转移保证。
 - 空 PVC 全新启动：导入 schema/barrier，初始化单节点 Redis 槽，可选 MongoDB 初始化 rs0，设置 Kibana 账号；已有恢复数据按各服务恢复步骤核验，不能 reset/reconfig/清库。
 - Jaeger 内存 trace 不在 PVC 中；`/tmp` 和网关下载临时文件无需与业务媒体一同恢复。恢复媒体时保持数据库路径与文件目录一致。
 

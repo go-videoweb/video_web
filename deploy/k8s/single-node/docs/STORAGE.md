@@ -1,5 +1,7 @@
 # local-path 存储与 VolSync/restic 备份
 
+本文对应上级 `single-node/` 的部署清单，部署入口见 [README](../README.md)。
+
 ## 当前约定
 
 本目录使用现有 `local-path` StorageClass，不修改集群 provisioner、绑定模式或回收策略。所有 PVC 为 `videoweb` 命名空间的 `ReadWriteOnce` 文件系统卷；保留单副本、heavy 节点限制和标签软偏好。没有硬编码节点名，没有为本项目新建 hostPath、PV、StorageClass 或 Longhorn 卷。

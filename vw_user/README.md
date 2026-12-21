@@ -68,7 +68,7 @@ docker build --platform linux/amd64 -f vw_user/Dockerfile -t "videoweb/vw_user:<
 
 每个 Dockerfile 固定构建本服务入口，无需 `--build-arg SERVICE=...`。本机运行和 k3s 使用同一镜像及配置路径。
 
-单节点资源统一位于 `videoweb` 命名空间。Secret、初始化、网络与启动顺序见 [单节点部署说明](../deploy/k8s/single-node/README.md)。数据、媒体和临时目录使用独立 local-path PVC；同节点 Pod 重建复用原卷，节点故障按现有 VolSync/restic 流程恢复，详见 [存储说明](../deploy/k8s/single-node/STORAGE.md)；默认未创建公网 Gateway/HTTPRoute。
+单节点资源统一位于 `videoweb` 命名空间。Secret、初始化、网络与启动顺序见 [单节点部署说明](../deploy/k8s/single-node/README.md)。数据、媒体和临时目录使用独立 local-path PVC；同节点 Pod 重建复用原卷，节点故障按现有 VolSync/restic 流程恢复，详见 [存储说明](../deploy/k8s/single-node/docs/STORAGE.md)；默认未创建公网 Gateway/HTTPRoute。
 
 ## 开发与验证
 
