@@ -16,3 +16,21 @@ resources:
   - "21-vw-video.yaml"
   - "22-vw-gateway.yaml"
   - "23-async-service.yaml"
+configMapGenerator:
+  - name: mysql-bootstrap
+    namespace: videoweb
+    files:
+      - mysql-init/01-databases.sh
+      - mysql-init/02-videoweb.sh
+      - mysql-init/03-dtm-barrier.sh
+    options:
+      # 分阶段部署和现有 StatefulSet 共用固定名称。
+      disableNameSuffixHash: true
+  - name: mysql-schema-sql
+    namespace: videoweb
+    files:
+      - mysql-init/videoweb_init.sql
+      - mysql-init/dtm_barrier_init.sql
+    options:
+      # SQL 只包含建表定义，挂载到 /bootstrap，由脚本指定目标数据库。
+      disableNameSuffixHash: true

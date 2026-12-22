@@ -168,10 +168,28 @@ def main():
     customization = load_documents(ROOT / "kustomization.yaml")[0]
     files = [ROOT / item for item in customization["resources"]]
     documents = [doc for path in files for doc in load_documents(path)]
+    # 生成的 ConfigMap 同样参与资源身份、命名空间和挂载引用检查。
+    for generator in customization.get("configMapGenerator", []):
+        documents.append({
+            "kind": "ConfigMap",
+            "metadata": {"name": generator["name"], "namespace": generator["namespace"]},
+            "data": {
+                Path(file).name: (ROOT / file).read_text(encoding="utf-8")
+                for file in generator["files"]
+            },
+        })
     identities = [(doc["kind"], doc["metadata"].get("namespace"), doc["metadata"]["name"]) for doc in documents]
     require(len(identities) == len(set(identities)), "Duplicate resource identity")
     rendered = list(yaml.load_all(run_check([args.kubectl, "kustomize", str(ROOT)]), Loader=UniqueKeyLoader))
     require(set(identities) == {(doc["kind"], doc["metadata"].get("namespace"), doc["metadata"]["name"]) for doc in rendered}, "Kustomize namespace/resource mismatch")
+    # 生成结果必须包含完整的初始化文件，并按脚本约定分到两个挂载目录。
+    for name, init_files in {
+        "mysql-bootstrap": ("01-databases.sh", "02-videoweb.sh", "03-dtm-barrier.sh"),
+        "mysql-schema-sql": ("videoweb_init.sql", "dtm_barrier_init.sql"),
+    }.items():
+        doc = next(doc for doc in rendered if (doc["kind"], doc["metadata"].get("namespace"), doc["metadata"]["name"]) == ("ConfigMap", "videoweb", name))
+        expected = {file: (ROOT / "mysql-init" / file).read_text(encoding="utf-8") for file in init_files}
+        require(doc["data"] == expected, f"Rendered MySQL initialization: {name}")
     for document in documents + rendered:
         validate_local_storage(document)
         validate_worker_placement(document)
@@ -209,13 +227,11 @@ def main():
     secret_documents = load_documents(ROOT / "01-secrets.example.yaml")
     secrets = {doc["metadata"]["name"]: set(doc["stringData"]) for doc in secret_documents}
     secret_namespaces = {doc["metadata"]["name"]: doc["metadata"]["namespace"] for doc in secret_documents}
-    secrets.update({"elasticsearch-tls": {"tls.key", "tls.crt", "ca.crt"}})
-    secret_namespaces["elasticsearch-tls"] = "videoweb"
-    for name in ("vw-gateway", "vw-user", "vw-video"):
-        secrets[name + "-config"] = {"config.yaml"}
-        secret_namespaces[name + "-config"] = "videoweb"
-    secrets["async-service-config"] = {"config.yaml"}
-    secret_namespaces["async-service-config"] = "videoweb"
+    require(len(secrets) == len(secret_documents), "Duplicate Secret example")
+    require(secrets.get("elasticsearch-tls") == {"tls.key", "tls.crt", "ca.crt"}, "Elasticsearch TLS Secret keys")
+    for name in APP_CONFIG_FILES:
+        secret_name = f"{name.replace('_', '-')}-config"
+        require(secrets.get(secret_name) == {"config.yaml"}, f"Application config Secret keys: {secret_name}")
     config_maps = {doc["metadata"]["name"] for doc in documents if doc["kind"] == "ConfigMap"}
     workloads = [doc for doc in documents if doc["kind"] in ("Deployment", "StatefulSet", "Job")]
     scripts = []

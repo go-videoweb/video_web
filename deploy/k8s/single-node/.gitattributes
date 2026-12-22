@@ -1,0 +1,3 @@
+generate-secrets.sh text eol=lf
+mysql-init/*.sh text eol=lf
+mysql-init/*.sql text eol=lf

@@ -1,25 +1,5 @@
-# 在 videoweb 新建项目专用 MySQL，不复用 infrastructure 中的实例；仍需导入业务表、种子数据和 DTM barrier 表。
+# 在 videoweb 新建项目专用 MySQL；空数据目录首次启动时建库、授权并导入表结构。
 # 数据使用本清单声明的 local-path PVC；Pod 重建不清空，节点故障仍需 VolSync/restic 恢复。
-apiVersion: "v1"
-kind: "ConfigMap"
-metadata:
-  name: "mysql-bootstrap"
-  namespace: "videoweb"
-data:
-  # 仅在官方镜像初始化空数据目录时创建项目库和账号；不创建业务表或 barrier 表，仍需单独导入 schema。
-  01-databases.sh: |-
-    #!/bin/sh
-    # 只在官方镜像首次初始化空数据目录时创建项目库和应用账号。
-    set -eu
-    case "$MYSQL_APP_PASSWORD" in *[!a-zA-Z0-9_-]*|"") echo "Use an alphanumeric MYSQL_APP_PASSWORD" >&2; exit 1;; esac
-    MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot <<SQL
-    CREATE DATABASE IF NOT EXISTS videoweb CHARACTER SET utf8mb4;
-    CREATE DATABASE IF NOT EXISTS dtm_barrier CHARACTER SET utf8mb4;
-    CREATE USER IF NOT EXISTS 'videoweb'@'%' IDENTIFIED BY '${MYSQL_APP_PASSWORD}';
-    GRANT ALL ON videoweb.* TO 'videoweb'@'%';
-    GRANT ALL ON dtm_barrier.* TO 'videoweb'@'%';
-    SQL
----
 apiVersion: "v1"
 kind: "Service"
 metadata:
@@ -130,6 +110,11 @@ spec:
               mountPath: "/docker-entrypoint-initdb.d"
               readOnly: true
             -
+              name: "schema-sql"
+              # SQL 与入口目录分开，避免 MySQL 直接执行没有指定目标库的 SQL 文件。
+              mountPath: "/bootstrap"
+              readOnly: true
+            -
               name: "data"
               # MySQL 数据根目录；进程实际使用其 data 子目录，切换挂载不会自动迁移旧库。
               mountPath: "/var/lib/mysql"
@@ -180,9 +165,14 @@ spec:
             claimName: "mysql-data"
         -
           name: "bootstrap"
-          # 挂载本清单的数据库初始化脚本；脚本仅在空数据目录初始化时执行，不是已有库的升级迁移。
+          # mysql-bootstrap 由 Kustomize 或分阶段部署命令从 mysql-init/ 中的三个脚本创建。
+          # 脚本仅在空数据目录初始化时执行。
           configMap:
             name: "mysql-bootstrap"
+        -
+          name: "schema-sql"
+          configMap:
+            name: "mysql-schema-sql"
   # Headless Service 提供稳定 DNS/身份，数据由独立 PVC 保留；不能自动跨节点迁移。
   serviceName: "mysql-headless"
   podManagementPolicy: "Parallel"

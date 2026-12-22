@@ -190,7 +190,7 @@ class LocalPathStorageTests(unittest.TestCase):
         documents = CHECKS.load_documents(ROOT / "10-mysql.yaml")
         self.assertEqual(
             {(doc["kind"], doc["metadata"]["name"]) for doc in documents},
-            {("ConfigMap", "mysql-bootstrap"), ("Service", "mysql"),
+            {("Service", "mysql"),
              ("Service", "mysql-headless"), ("StatefulSet", "mysql"),
              ("PersistentVolumeClaim", "mysql-data")},
         )
@@ -203,6 +203,12 @@ class LocalPathStorageTests(unittest.TestCase):
         self.assertEqual(self.mysql["spec"]["serviceName"], "mysql-headless")
         bootstrap = next(volume for volume in pod["volumes"] if volume["name"] == "bootstrap")
         self.assertEqual(bootstrap["configMap"]["name"], "mysql-bootstrap")
+        schema_sql = next(volume for volume in pod["volumes"] if volume["name"] == "schema-sql")
+        self.assertEqual(schema_sql["configMap"]["name"], "mysql-schema-sql")
+        mounts = {mount["name"]: mount for mount in pod["containers"][0]["volumeMounts"]}
+        for name, path in (("bootstrap", "/docker-entrypoint-initdb.d"), ("schema-sql", "/bootstrap")):
+            self.assertEqual(mounts[name]["mountPath"], path)
+            self.assertTrue(mounts[name]["readOnly"])
         for env in pod["containers"][0]["env"]:
             self.assertEqual(env["valueFrom"]["secretKeyRef"]["name"], "mysql-auth")
         for name in ("vw_user", "vw_video"):
@@ -220,8 +226,7 @@ class LocalPathStorageTests(unittest.TestCase):
 
     def test_mysql_bootstrap_matches_application_database(self):
         """初始化与两个服务共用 videoweb，并单独保留 DTM 屏障库授权。"""
-        bootstrap = next(doc for doc in CHECKS.load_documents(ROOT / "10-mysql.yaml") if doc["kind"] == "ConfigMap")
-        script = bootstrap["data"]["01-databases.sh"]
+        script = (ROOT / "mysql-init" / "01-databases.sh").read_text(encoding="utf-8")
         for database in ("videoweb", "dtm_barrier"):
             self.assertIn(f"CREATE DATABASE IF NOT EXISTS {database} CHARACTER SET utf8mb4;", script)
             self.assertIn(f"GRANT ALL ON {database}.* TO 'videoweb'@'%';", script)

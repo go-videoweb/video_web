@@ -16,7 +16,7 @@
 
 | 文件 | 节点数 | 命名空间与用途 |
 | --- | --- | --- |
-| `10-mysql.yaml` | 1 | videoweb，项目独立 MySQL，包含业务库和 DTM 屏障库 |
+| `10-mysql.yaml` | 1 | videoweb，项目独立 MySQL，挂载 `mysql-bootstrap` 和 `mysql-schema-sql` 完成首次初始化 |
 | `11-redis.yaml`、`12-redis-init.yaml` | 1，无副本 | videoweb，单个节点承载全部槽 |
 | `90-mongodb.yaml`、`91-mongodb-init.yaml` | 可选 1 | videoweb，单成员 rs0，不在默认聚合清单中 |
 | `13-consul.yaml` | 1 | videoweb，服务发现，未配置 ACL/TLS |
@@ -107,7 +107,7 @@ RabbitMQ 现使用 `rabbitmq:4.4.1-management`，使用 `videoweb` 命名空间�
 
 在本目录被忽略的 `local/` 中准备：
 
-- 从 `01-secrets.example.yaml` 准备 `local/secrets.yaml`，省略可选的 `mongodb-auth` 文档，替换其余凭据占位符。
+- 从 `01-secrets.example.yaml` 选取 MySQL、Redis、RabbitMQ 和 Elasticsearch 账号凭据的四份文档，填入实际值后保存为 `local/secrets.yaml`。下文从文件单独创建 ES TLS 和四个应用配置 Secret。
 - 将 `config/20-vw_user.example.yaml`、`config/21-vw_video.example.yaml`、`config/22-vw_gateway.example.yaml`、`config/23-async_service.example.yaml` 分别复制为 `local/vw_user.yaml`、`local/vw_video.yaml`、`local/vw_gateway.yaml`、`local/async_service.yaml`，替换全部 CHANGE_ME，填写最终 JWT、SMTP 与数据库密码。
 - 准备 `local/tls.key`、`local/tls.crt`、`local/ca.crt`，不要提交私钥。
 
@@ -133,11 +133,54 @@ create 仅适用于首次创建，已有资源先核对归属和凭据，不盲�
 
 ### 完整 Secret 填写模板
 
-本机已生成被 Git 忽略的 `local/secrets.yaml`，包含当前默认方案全部 9 个 Secret：MySQL、Redis、RabbitMQ、ES 凭据、ES TLS 和四个应用配置。它不包含真实密码，敏感值使用 `<xxx>` 占位，证书使用 PEM 多行占位；此文件不随 Git 克隆分发。共享密码使用相同占位名称，填写时保持一致，应用不会从另一个 Secret 自动同步密码。
+[`01-secrets.example.yaml`](01-secrets.example.yaml) 列出了 9 个默认 Secret 和可选的 `mongodb-auth`。仓库中的示例只保存结构和占位符，四份 `config.yaml` 的内容维护在 `config/*.example.yaml`。
 
-使用这份完整模板时，先替换全部占位符和完整 PEM 材料，再创建命名空间并单独应用该文件即可；不再重复执行上文四个应用配置和 ES TLS 的 `create secret generic` 命令。`config.yaml` 已内嵌在对应 Secret 内，无须另外生成四份配置文件。保留现有分文件准备方式作为另一选择，避免同一 Secret 被不同配置来源反复覆盖。
+也可以复制整份示例到被 Git 忽略的 `local/secrets.yaml`，默认省略 `mongodb-auth`，替换所有凭据占位符，再用 YAML 多行块填入 PEM 和配置文件的完整内容。共享凭据在各配置中填相同的值。创建命名空间后直接应用填写完成的文件，省去分文件方式的五条 `create secret generic` 命令。
 
-仅创建 Secret 不会在 ES 中设置 `kibana_system` 密码，也不完成数据库表结构初始化。填写后不要强制提交 `local/`；本次只验证占位模板的 YAML、Kubernetes 结构、引用和重复密码标记，未校验证书、真实凭据或访问集群。MongoDB 不在此模板中，按可选方案另行准备。
+实际凭据和 TLS 私钥保存在 `local/`。创建 Secret 后仍须按首次启动流程设置 ES 的 `kibana_system` 密码并初始化 MySQL 表结构。
+
+### 在 Linux 上生成 Secret
+
+从仓库根目录运行 `bash deploy/k8s/single-node/generate-secrets.sh --help` 查看支持的字段。脚本使用 Bash、GNU coreutils 和 OpenSSL。默认生成上述九份 Secret，将同一批 MySQL、Redis、RabbitMQ 密码填入依赖它们的应用配置，并生成 ES CA 和节点证书。生成网关配置时，默认需要填写实际 SMTP 主机、账号和密码，端口沿用模板的 465。
+
+```bash
+read -r -p 'SMTP 主机: ' smtp_host
+read -r -p 'SMTP 账号: ' smtp_user
+read -rs -p 'SMTP 密码: ' smtp_password
+printf '\n'
+smtp_args=(
+    --set "vw-gateway-config/email.smtp_host=$smtp_host"
+    --set "vw-gateway-config/email.smtp_username=$smtp_user"
+    --set "vw-gateway-config/email.smtp_password=$smtp_password"
+)
+bash deploy/k8s/single-node/generate-secrets.sh --dry-run "${smtp_args[@]}"
+bash deploy/k8s/single-node/generate-secrets.sh "${smtp_args[@]}"
+unset smtp_args smtp_host smtp_user smtp_password
+```
+
+还没有 SMTP 凭据时，可以使用 `--skip-smtp` 继续生成 `vw-gateway-config`。此时保留 Redis 和 JWT，邮件配置为 `email: {}`。依赖邮件验证码的流程要等 SMTP 配置完成后才能使用。`--skip-smtp` 与通过 `--set` 指定 SMTP 字段互斥。
+
+```bash
+bash deploy/k8s/single-node/generate-secrets.sh --skip-smtp --dry-run
+```
+
+`--input-file FILE` 选择生成模板，默认为脚本目录中的 `01-secrets.example.yaml`。自定义模板可复制该示例后删减或重排整份 Secret 文档，保留所选文档的结构和 `CHANGE_ME_*` 占位值。用户指定的凭据继续通过 `--set` 传入。MongoDB 按可选流程单独配置。
+
+`--config-dir DIR` 选择业务配置模板目录，默认为脚本同级的 `config/`。另行存放模板时保留现有文件名 `20-vw_user.example.yaml`、`21-vw_video.example.yaml`、`22-vw_gateway.example.yaml` 和 `23-async_service.example.yaml`。脚本只读取本批需要生成的服务模板，缺失时会报告完整文件路径。命令行传入的相对路径以当前工作目录为准。
+
+```bash
+bash deploy/k8s/single-node/generate-secrets.sh \
+  --input-file ./my-secrets.example.yaml \
+  --config-dir ./my-service-templates \
+  --output-dir ./local/generated-secrets \
+  --skip-smtp --dry-run
+```
+
+`--dry-run` 显示实际使用的 Secret 模板、服务模板目录和输出目录的绝对路径，以及待填字段和取值来源。默认成品位于脚本目录下的 `local/generated-secrets/secrets.yaml`，证书在同一输出目录的 `es-tls/` 下。输出目录已经存在时，可用 `--output-dir` 指定新目录。随机密码和密钥只在交互终端的本次成功运行中显示一次。生成文件包含明文，`es-tls/ca.key` 是签发私钥，请妥善保存。通过 `--set` 提供的值可能出现在进程参数中。
+
+可重复使用 `--skip SECRET` 省略指定 Secret。如果中间件未列入模板或已通过 `--skip` 排除，仍需要它的业务配置可通过 `--set` 使用现有连接密码。
+
+选择此方式时，在目标集群创建 `videoweb` 命名空间后，可以直接应用生成的 YAML。然后按[首次启动](#首次启动)完成 MySQL 建表、Redis 槽分配和 ES 账号初始化。
 
 ## 异步注销重试服务
 
@@ -171,7 +214,7 @@ kubectl -n videoweb exec rabbitmq-0 -- rabbitmqctl list_queues -p video_web name
 
 ## 首次启动
 
-首次建表可使用本机 `local/02-videoweb.sh`、`local/03-dtm-barrier.sh` 及对应无数据 SQL。ConfigMap/Secret 创建、MySQL 追加挂载、执行顺序及验收步骤见 [MySQL 初始化说明](docs/MYSQL-INIT.md)。当前 `10-mysql.yaml` 尚未接入这两份脚本；需要自动初始化时，先按该文档配置，再启动空数据目录的 MySQL。
+Kustomize 从 [`mysql-init/`](mysql-init/) 生成 `mysql-bootstrap`、`mysql-schema-sql` 两个 ConfigMap。按本节分阶段部署时，先创建它们，再应用 `10-mysql.yaml`。空数据目录首次启动时会建库、授权并导入业务表和 DTM 屏障表。详见 [MySQL 初始化说明](docs/MYSQL-INIT.md)。
 
 先准备基础设施：
 
@@ -180,6 +223,8 @@ kubectl apply -f deploy/k8s/single-node/02-network-policy.yaml
 kubectl apply -f deploy/k8s/single-node/13-consul.yaml
 kubectl apply -f deploy/k8s/single-node/15-jaeger.yaml
 kubectl apply -f deploy/k8s/single-node/14-dtm.yaml
+kubectl -n videoweb create configmap mysql-bootstrap --from-file=deploy/k8s/single-node/mysql-init/01-databases.sh --from-file=deploy/k8s/single-node/mysql-init/02-videoweb.sh --from-file=deploy/k8s/single-node/mysql-init/03-dtm-barrier.sh --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n videoweb create configmap mysql-schema-sql --from-file=deploy/k8s/single-node/mysql-init/videoweb_init.sql --from-file=deploy/k8s/single-node/mysql-init/dtm_barrier_init.sql --dry-run=client -o yaml | kubectl apply -f -
 kubectl apply -f deploy/k8s/single-node/10-mysql.yaml
 kubectl apply -f deploy/k8s/single-node/11-redis.yaml
 kubectl apply -f deploy/k8s/single-node/16-rabbitmq.yaml
@@ -192,9 +237,7 @@ kubectl -n videoweb rollout status statefulset/dtm --timeout=600s
 
 Redis PING 不代表槽已就绪，必须等待 `redis-single-init` 完成。该 Job 仅初始化新单成员节点，遇到旧多成员或部分槽状态会失败并等待人工处理。
 
-MySQL 仅创建 `videoweb`、`dtm_barrier` 数据库和应用账号，不再创建或授权旧 `vw_user`、`vw_video` 库，也不创建业务表。启动应用前，导入审查过的业务 schema、种子数据及当前 SDK 所需的 `dtm_barrier.barrier` 表；不自动运行 GORM Gen、AutoMigrate 或实验测试。初始化脚本仅对空数据目录生效，已有实例须单独核对库、账号授权和数据，不会因重新 apply 自动迁移或删除旧库。
-
-本次部署采用全新数据库，不迁移本机旧数据或媒体。需要准备与当前代码匹配的完整建表脚本及必要种子数据；仓库中针对旧库的增量迁移不能直接作为空库初始化脚本批量执行。表结构和屏障表尚未因此自动创建。
+首次启动会创建 `videoweb`、`dtm_barrier` 和应用账号，然后导入业务表及 `dtm_barrier.barrier`。启动应用前检查建表结果，必要种子数据另行准备。初始化脚本仅对空数据目录生效，已有实例须单独核对库、账号授权和数据，增量迁移须依照数据库当前版本执行。
 
 应用 `10-mysql.yaml` 会在 `videoweb` 新建独立实例，不会移动、复用或删除 `infrastructure` 中的实例和数据。导入 schema、检查账号或后续排障时均以 `videoweb/mysql-0` 为目标。本方案使用 `mysql-data` local-path PVC，同节点 Pod 重建复用数据库；节点故障、PVC 删除和一致性恢复按存储与备份说明处理。
 
