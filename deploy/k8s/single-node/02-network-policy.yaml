@@ -1,5 +1,5 @@
 # NetworkPolicy 控制 Pod 的三/四层访问，必须由支持该能力的 CNI 执行。
-# 所有项目工作负载统一位于 videoweb；这里只允许同命名空间内带项目标签的 Pod 入站互访。
+# 此策略允许 videoweb 命名空间内带项目标签的 Pod 互访。
 # Ingress 表示入站方向，不是 Ingress API；本策略不限制出站、DNS 或 SMTP。
 # 规则未声明 ports，因此匹配的项目 Pod 可以访问目标 Pod 的全部端口。
 apiVersion: networking.k8s.io/v1
@@ -18,3 +18,32 @@ spec:
         - podSelector:
             matchLabels:
               app.kubernetes.io/part-of: videoweb
+---
+# 共享反向代理只可访问前端 Pod 的 HTTP 端口。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: videoweb-frontend-from-nginx
+  namespace: videoweb
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/part-of: videoweb
+    matchExpressions:
+      - key: app
+        operator: In
+        values: [vw-frontend]
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: infrastructure
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: nginx
+              app.kubernetes.io/component: reverse-proxy
+      ports:
+        - protocol: TCP
+          # 此处匹配前端容器的监听端口 8080，Service 对集群内提供端口 80。
+          port: 8080

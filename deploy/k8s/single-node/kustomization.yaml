@@ -16,6 +16,7 @@ resources:
   - "21-vw-video.yaml"
   - "22-vw-gateway.yaml"
   - "23-async-service.yaml"
+  - "24-vw-frontend.yaml"
 configMapGenerator:
   - name: mysql-bootstrap
     namespace: videoweb

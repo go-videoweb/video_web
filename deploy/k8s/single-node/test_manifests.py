@@ -215,7 +215,7 @@ class LocalPathStorageTests(unittest.TestCase):
             config = CHECKS.load_documents(ROOT / "config" / CHECKS.APP_CONFIG_FILES[name])[0]
             self.assertEqual(config["data"]["mysql"]["host"], "mysql.videoweb.svc.cluster.local")
         # 迁入后的 MySQL 与业务 Pod 共用项目标签，命中现有同命名空间入站规则。
-        policy = next(doc for doc in CHECKS.load_documents(ROOT / "02-network-policy.yaml") if doc["metadata"]["namespace"] == "videoweb")
+        policy = next(doc for doc in CHECKS.load_documents(ROOT / "02-network-policy.yaml") if doc["metadata"]["name"] == "videoweb-internal")
         labels = self.mysql["spec"]["template"]["metadata"]["labels"]
         for key, value in policy["spec"]["podSelector"]["matchLabels"].items():
             self.assertEqual(labels[key], value)

@@ -1,0 +1,86 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: "vw-frontend"
+  namespace: videoweb
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: "vw-frontend"
+  template:
+    metadata:
+      labels:
+        app: "vw-frontend"
+        app.kubernetes.io/part-of: videoweb
+    spec:
+      automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: videoweb-registry-auth
+      nodeSelector:
+        workload: heavy
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference:
+                matchExpressions:
+                  - key: videoweb.io/preferred-worker
+                    operator: In
+                    values: ["true"]
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        fsGroup: 101
+      containers:
+        - name: frontend
+          image: registry.home.arpa:5000/videoweb/frontend:v0.1.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: API_UPSTREAM
+              value: vw-gateway.videoweb.svc.cluster.local:8001
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            # Nginx 的启动配置、PID 和请求缓冲文件均写入 /tmp。
+            - name: temp
+              mountPath: /tmp
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              cpu: 500m
+              memory: 128Mi
+      volumes:
+        - name: temp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vw-frontend
+  namespace: videoweb
+spec:
+  type: ClusterIP
+  selector:
+    app: vw-frontend
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

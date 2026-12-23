@@ -96,6 +96,10 @@ def validate_local_storage(document):
     pod = spec["template"]["spec"]
     volumes = {volume["name"]: volume for volume in pod.get("volumes", [])}
     for volume in volumes.values():
+        if name == "vw-frontend" and volume == {"name": "temp", "emptyDir": {}}:
+            # Nginx 以只读根文件系统运行，启动配置和缓冲文件写入临时目录。
+            require({"name": "temp", "mountPath": "/tmp"} in pod["containers"][0]["volumeMounts"], "Frontend writable /tmp")
+            continue
         sources = set(volume) - {"name"}
         require(len(sources) == 1 and sources <= {"persistentVolumeClaim", "secret", "configMap"}, f"Non-PVC storage source: {name}/{volume['name']}")
     expected = STORAGE_VOLUMES.get(name, {})
@@ -250,6 +254,22 @@ def main():
             require(all(p["targetPort"] in ports for p in doc["spec"]["ports"]), f"Service target port: {name}")
         if doc["kind"] == "NetworkPolicy":
             require(doc["metadata"]["namespace"] == "videoweb", f"Network policy namespace: {name}")
+            if name == "videoweb-frontend-from-nginx":
+                require(doc["spec"] == {
+                    "podSelector": {
+                        "matchLabels": {"app.kubernetes.io/part-of": "videoweb"},
+                        "matchExpressions": [{"key": "app", "operator": "In", "values": ["vw-frontend"]}],
+                    },
+                    "policyTypes": ["Ingress"],
+                    "ingress": [{
+                        "from": [{
+                            "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "infrastructure"}},
+                            "podSelector": {"matchLabels": {"app.kubernetes.io/name": "nginx", "app.kubernetes.io/component": "reverse-proxy"}},
+                        }],
+                        "ports": [{"protocol": "TCP", "port": 8080}],
+                    }],
+                }, "Nginx ingress must be limited to the frontend HTTP port")
+                continue
             require(doc["spec"]["podSelector"] == {"matchLabels": {"app.kubernetes.io/part-of": "videoweb"}}, f"Network policy affects unrelated pods: {name}")
             peers = [peer for rule in doc["spec"]["ingress"] for peer in rule["from"]]
             require(any("namespaceSelector" not in peer and peer.get("podSelector") == {"matchLabels": {"app.kubernetes.io/part-of": "videoweb"}} for peer in peers), f"Missing same-namespace project access: {name}")
@@ -260,7 +280,7 @@ def main():
         pod = spec["template"]["spec"]
         require(pod.get("automountServiceAccountToken") is False, f"Unnecessary API token: {name}")
         require(not pod.get("hostNetwork") and not pod.get("hostPID"), f"Host namespace: {name}")
-        if name.startswith("vw-"):
+        if name in ("vw-user", "vw-video", "vw-gateway"):
             require(spec["replicas"] == 1 and spec["strategy"]["type"] == "Recreate", f"Fixed Consul ID: {name}")
             require(any(env.get("name") == "CONSUL_HTTP_ADDR" and env.get("value") == "http://consul.videoweb.svc.cluster.local:8500" for env in pod["containers"][0]["env"]), f"Default Consul resolver: {name}")
         if doc["kind"] == "StatefulSet":
