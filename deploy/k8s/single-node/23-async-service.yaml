@@ -22,6 +22,8 @@ spec:
       automountServiceAccountToken: false
       nodeSelector:
         workload: heavy
+      imagePullSecrets:
+        - name: videoweb-registry-auth
       # 优先选择带 videoweb.io/preferred-worker=true 标签的节点，保留其他 heavy 节点作为候选。
       # 权重参与调度评分，不保证一定选中该节点，也不会迁移已经运行的 Pod。
       affinity:

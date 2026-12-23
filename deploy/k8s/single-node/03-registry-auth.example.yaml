@@ -1,0 +1,20 @@
+# 私有镜像仓库配置模板. 从私有仓库拉取镜像时, 需要修改这个模板, 创建 secret,
+# 并在私有镜像服务的 yaml 配置文件中添加 imagePullSecrets 引用。
+# .dockerconfigjson 内是 JSON，填写含引号或反斜杠的凭据时按 JSON 语法转义。
+apiVersion: v1
+kind: Secret
+metadata:
+  name: videoweb-registry-auth
+  namespace: videoweb
+type: kubernetes.io/dockerconfigjson
+stringData:
+  # registry address: 镜像仓库地址. 如 "registry.home.arpa:5000"
+  .dockerconfigjson: |
+    {
+      "auths": {
+        "<registry address>": {
+          "username": "CHANGE_ME_REGISTRY_USERNAME",
+          "password": "CHANGE_ME_REGISTRY_PASSWORD"
+        }
+      }
+    }
