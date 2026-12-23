@@ -113,6 +113,7 @@ MySQL 和 RabbitMQ 直接以各自镜像内的 UID/GID `999:999` 启动，避开
 
 - 从 `01-secrets.example.yaml` 选取 MySQL、Redis、RabbitMQ 和 Elasticsearch 账号凭据的四份文档，填入实际值后保存为 `local/secrets.yaml`。下文从文件单独创建 ES TLS 和四个应用配置 Secret。
 - 将 `config/20-vw_user.example.yaml`、`config/21-vw_video.example.yaml`、`config/22-vw_gateway.example.yaml`、`config/23-async_service.example.yaml` 分别复制为 `local/vw_user.yaml`、`local/vw_video.yaml`、`local/vw_gateway.yaml`、`local/async_service.yaml`，替换全部 CHANGE_ME，填写最终 JWT、SMTP 与数据库密码。
+- 手动在 `vw-gateway-config` 的 `config.yaml` 中填写 SMTP 时，沿用示例的 `email:` 和缩进字段。
 - 准备 `local/tls.key`、`local/tls.crt`、`local/ca.crt`，不要提交私钥。
 
 项目专用 MySQL 地址为 `mysql.videoweb.svc.cluster.local:3306`，其 StatefulSet、两个 Service、初始化 ConfigMap 和 `mysql-auth` Secret 均位于 `videoweb`，不复用父目录多节点方案中的 MySQL。用户和视频服务连接该独立实例中的统一 `videoweb` 库，SQL 屏障表位于同一实例的 `dtm_barrier` 库；项目账号拥有两个库的授权。MySQL 应用密码仅用字母、数字、下划线或连字符。
@@ -173,7 +174,7 @@ bash deploy/k8s/single-node/generate-secrets.sh "${smtp_args[@]}"
 unset smtp_args smtp_host smtp_user smtp_password
 ```
 
-还没有 SMTP 凭据时，可以使用 `--skip-smtp` 继续生成 `vw-gateway-config`。此时保留 Redis 和 JWT，邮件配置为 `email: {}`。依赖邮件验证码的流程要等 SMTP 配置完成后才能使用。`--skip-smtp` 与通过 `--set` 指定 SMTP 字段互斥。
+还没有 SMTP 凭据时，可以使用 `--skip-smtp` 继续生成 `vw-gateway-config`。此时保留 Redis 和 JWT，`email:` 段保留模板端口（默认 465），其余 SMTP 字段写为空字符串，拿到凭据后可直接填写。旧成品中的 `email: {}` 是有效的空映射，手动补字段时先把它改为 `email:`，再按示例添加缩进字段。依赖邮件验证码的流程要等 SMTP 配置完成后才能使用。`--skip-smtp` 与通过 `--set` 指定 SMTP 字段互斥。
 
 ```bash
 bash deploy/k8s/single-node/generate-secrets.sh --skip-smtp --dry-run

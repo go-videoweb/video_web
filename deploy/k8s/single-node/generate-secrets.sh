@@ -14,7 +14,7 @@ config_dir=$script_dir/config
 output_dir=$script_dir/local/generated-secrets
 # 为 true 时只校验参数和模板并打印预览。
 dry_run=false
-# 跳过 SMTP 时保留空的 email 对象，供网关启动时装配邮件组件。
+# 跳过 SMTP 时保留 email 配置段，便于之后直接填写 SMTP 字段。
 skip_smtp=false
 # 记录当前进程创建的临时目录和目录锁，退出时只清理这两个路径。
 stage_dir=''
@@ -85,7 +85,7 @@ show_help() {
     printf '%s\n' \
         '用法：bash generate-secrets.sh [--dry-run] [--input-file FILE] [--config-dir DIR]' \
         '                            [--skip SECRET] [--skip-smtp] [--set SECRET/KEY=VALUE] [--output-dir DIR]' \
-        '默认生成九份 Secret。生成网关配置时须提供 SMTP 参数，也可以用 --skip-smtp 留空邮件配置。' \
+        '默认生成九份 Secret。生成网关配置时须提供 SMTP 参数，也可以用 --skip-smtp 保留待填写的邮件配置。' \
         '--input-file 默认使用脚本目录的 01-secrets.example.yaml，可指定同格式的占位模板。MongoDB 示例不参与生成。' \
         '--config-dir 默认使用脚本同级的 config/。指定其他目录时，服务模板文件名保持一致。' \
         '可重复使用 --skip 和 --set。跳过中间件后，仍依赖它的应用配置需要显式提供已有密码。' \
@@ -240,9 +240,10 @@ render_app_config() {
     # mode 为 check 时仅核对模板，为 write 时写入嵌套在 Secret 中的 config.yaml。
     local secret=$1 mode=$2 file="${config_dir%/}/${templates[$1]}"
     # top 和 section 随模板缩进更新，用于拼出 data.mysql.password 这样的完整路径。
-    local line top='' section='' indent name field placeholder source path
+    local line top='' section='' indent name field placeholder source path value
     local omit_smtp=false
     local entry='^( *)([a-z][a-z0-9_]*):'
+    local email_entry='^email:([[:blank:]]+#.*)?[[:blank:]]*$'
     # tokens、sources 和 seen 都以完整字段路径为键，分别记录占位符、取值来源和是否已匹配。
     local -A tokens=() sources=() seen=()
     if $skip_smtp && [[ $secret == vw-gateway-config ]]; then omit_smtp=true; fi
@@ -270,10 +271,8 @@ render_app_config() {
                 2) section=$name; field=$top.$name ;;
                 4) [[ ! $section ]] || field=$top.$section.$name ;;
             esac
-            if $omit_smtp && [[ $top == email && $indent == 0 ]]; then
-                # NewEmail 需要非空的配置对象。写入空映射，同时继续检查模板内的占位字段。
-                if [[ $mode == write ]]; then printf '    email: {}\n'; fi
-                continue
+            if [[ $secret == vw-gateway-config && $top == email && $indent == 0 && ! $line =~ $email_entry ]]; then
+                fail "SMTP 模板请使用 email: 和缩进字段：$file"
             fi
             if [[ $field && ${tokens[$field]+set} ]]; then
                 # 先确认完整路径和预期占位符一致，再按模式决定是否写入。
@@ -282,18 +281,24 @@ render_app_config() {
                 [[ $line == "${BASH_REMATCH[1]}$name: ${tokens[$field]}" ]] ||
                     fail "模板占位符与约定不符：$path"
                 seen[$field]=1
-                if [[ $mode == write ]] && { ! $omit_smtp || [[ $top != email ]]; }; then
+                if [[ $mode == write ]]; then
+                    # 跳过 SMTP 时只留空连接和认证字段，保留模板的字段结构与端口。
+                    if $omit_smtp && [[ $top == email ]]; then
+                        value=''
+                    else
+                        source=${sources[$field]}
+                        value=${values[$source]}
+                    fi
                     # 外层 YAML 的块内容再缩进四格，保留内层业务配置原有的层级。
-                    source=${sources[$field]}
                     printf '    %s%s: ' "${BASH_REMATCH[1]}" "$name"
-                    yaml_string "${values[$source]}"
+                    yaml_string "$value"
                     printf '\n'
                 fi
                 continue
             fi
         fi
         [[ $line != *CHANGE_ME_* ]] || fail "模板包含未登记的占位符：$file"
-        if [[ $mode == write ]] && { ! $omit_smtp || [[ $top != email ]]; }; then
+        if [[ $mode == write ]]; then
             printf '    %s\n' "$line"
         fi
     done < "$file"
@@ -372,7 +377,7 @@ show_preview() {
                 printf '  %s/config.yaml/%s：%s\n' "$secret" "$field" "$action"
             done <<< "${bindings[$secret]}"
             if $skip_smtp && [[ $secret == vw-gateway-config ]]; then
-                printf '  %s/config.yaml/email：跳过 SMTP，保留空配置\n' "$secret"
+                printf '  %s/config.yaml/email：跳过 SMTP，保留模板端口，主机、账号、密码和 TLS 校验名留空\n' "$secret"
             fi
         else
             # 中间件凭据按 Secret 名筛选，只列出当前文档对应的字段。
