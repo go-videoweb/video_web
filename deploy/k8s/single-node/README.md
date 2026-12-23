@@ -49,9 +49,11 @@ Kubernetes 不能原地修改 namespaced resource 的命名空间。应用更新
 
 公网入口可以另加 Gateway API：`GatewayClass` 选择已安装的控制器，`Gateway` 配置监听和 TLS，`HTTPRoute` 将域名及路径转发给 Service。这些对象与 NetworkPolicy 配合使用；本目录目前未创建 Ingress、Gateway 或 HTTPRoute，也没有安装 Gateway 控制器。
 
-本项目后续可采用“浏览器 -> Gateway -> 前端 Service -> 前端 Nginx /api/ -> vw-gateway”的同域入口；也可将 `/api/` 单独路由到网关 Service。接入时需按所选控制器的数据平面 Pod 所在命名空间及标签精确放行目标端口，跨命名空间引用后端时按需配置 `ReferenceGrant`。现有前端 Pod 只有 `app=videoweb-frontend` 标签，不会自动匹配本策略的项目标签；入口接通时应单独配置前端到网关 HTTP 8001 的权限，不能假定 HTTPRoute 会绕过 NetworkPolicy。
+公网入口可采用“浏览器 -> Gateway -> 前端 Service -> 前端 Nginx `/api/` -> `vw-gateway`”的同域路径。`24-vw-frontend.yaml` 的前端 Pod 带有 `app.kubernetes.io/part-of: videoweb`，可按现有 NetworkPolicy 访问网关的 HTTP 8001。接入公网入口时，按控制器数据平面 Pod 所在命名空间及标签放行前端 HTTP 端口，跨命名空间引用后端时按需配置 `ReferenceGrant`。
 
-控制器类型、入口地址、域名与证书确定后再添加入口资源。本轮仅补充网络字段说明和文件命名，未改变现有网络放行范围。
+`02-network-policy.yaml` 同时包含 `videoweb-frontend-from-nginx`，允许 `infrastructure/nginx` 的 Pod 访问前端 Pod 的 TCP `8080`。共享 Nginx 的上游使用 `vw-frontend.videoweb.svc.cluster.local:80`。
+
+控制器类型、入口地址、域名与证书确定后再添加入口资源。
 
 Redis **不是 standalone 协议**：现有 Go 应用使用 `redis.ClusterClient`，因此保留 `--cluster-enabled yes`，仅启动 redis-0，并由 `redis-single-init` 将 0 到 16383 全部槽分配给它。没有其他 Redis 成员、没有主从复制、没有自动故障转移；不是将原六节点集群直接缩容到一节点，也不自动迁移旧槽和数据。初始化只接受单成员的全空槽或完整槽状态，发现旧多成员/部分槽状态即报错，不执行 reset。
 
@@ -88,6 +90,8 @@ kubectl get nodes -L workload,videoweb.io/preferred-worker
 以后切换优先节点时，给新目标设置该标签，并移除旧目标的同名标签即可，无需修改清单中的节点名。标签改变及亲和规则都不会主动搬迁已运行的 Pod。修改现有工作负载的 Pod 模板可能触发重建；只有已经迁入 PVC 的数据才能复用，原 emptyDir 数据须在旧 Pod 删除前另行迁移。已完成 Job 的模板不能直接原地更新。已有实例应另行核对更新范围，本次没有连接集群或触发重建。
 
 RabbitMQ 现使用 `rabbitmq:4.4.1-management`，使用 `videoweb` 命名空间，保留 `rabbitmq-auth` Secret 名称、`videoweb` 账号与 `video_web` vhost。其配置、连接参数和检查命令见[父目录 RabbitMQ 说明](../README.md#rabbitmq-单节点配置)。本目录改用 2 GiB `rabbitmq-data` PVC，仍为单实例；Pod 重建复用已有数据，节点故障和一致性恢复仍依赖备份。新增的 `rabbitmq-config` 与工作负载位于同一清单，已被现有 Kustomize 引用。
+
+MySQL 和 RabbitMQ 直接以各自镜像内的 UID/GID `999:999` 启动，避开部分节点上镜像入口卡在 `gosu` 的问题。恢复旧卷或升级镜像时，先核对镜像用户和数据目录权限。当前 MySQL 写入 `/var/lib/mysql/data`，RabbitMQ 写入 `/var/lib/rabbitmq`。
 
 ## 切换旧环境
 
@@ -130,6 +134,17 @@ kubectl -n videoweb create secret generic async-service-config --from-file=confi
 ```
 
 create 仅适用于首次创建，已有资源先核对归属和凭据，不盲目删除重建。更新 Secret 不会自动轮换已有账号密码或重新加载应用配置。
+
+### 私有镜像仓库认证
+
+将 [`03-registry-auth.example.yaml`](03-registry-auth.example.yaml) 复制到 `local/registry-auth.yaml`，把 `<registry address>` 替换为 `registry.home.arpa:5000`，并填入拉取账号及密码或令牌。创建 `videoweb` 命名空间后，执行 `kubectl create -f deploy/k8s/single-node/local/registry-auth.yaml`。
+
+`vw-user`、`vw-video`、`vw-gateway`、`async-service` 和 `vw-frontend` 的 Deployment 均通过以下配置引用该 Secret。同一 Pod 内的主容器和初始化容器共用这份认证。
+
+```yaml
+imagePullSecrets:
+  - name: videoweb-registry-auth
+```
 
 ### 完整 Secret 填写模板
 
@@ -268,6 +283,18 @@ kubectl -n videoweb port-forward service/vw-gateway 8001:8001
 ```
 
 应用固定 Consul ID，保持单副本 Recreate；DTM 通过 discovery:///dtm 发现，CONSUL_HTTP_ADDR 指向 `videoweb` 中的 Consul。项目基础设施与业务 Pod 由同一 NetworkPolicy 按项目标签控制入站；所有 Service 为 ClusterIP，默认不对外暴露管理界面。TCP Ready 不等于业务成功，需要另行联调注册登录、上传、播放和 Saga。
+
+## 前端部署
+
+创建 `videoweb-registry-auth` 并确认 `vw-gateway` 就绪后，应用 `24-vw-frontend.yaml`。默认 Kustomize 也包含该清单。前端镜像为 `registry.home.arpa:5000/videoweb/frontend:v0.1.0`，Nginx 将 `/api/` 转发到 `vw-gateway.videoweb.svc.cluster.local:8001`。
+
+```sh
+kubectl apply -f deploy/k8s/single-node/24-vw-frontend.yaml
+kubectl -n videoweb rollout status deployment/vw-frontend --timeout=180s
+kubectl -n videoweb port-forward service/vw-frontend 8080:80
+```
+
+通过 `http://localhost:8080` 访问前端。`/healthz` 检查 Nginx，业务 API 需通过前端页面单独验证。
 
 ## 可选 MongoDB
 
