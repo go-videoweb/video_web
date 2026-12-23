@@ -8,7 +8,7 @@
 
 ## 文件命名
 
-本目录的资源清单与 `config/` 配置示例统一使用两位数字前缀：`00` 为命名空间，`01` 为凭据示例，`02` 为网络策略，`10` 至 `18` 为基础设施，`20` 至 `23` 为业务服务，`90` 至 `91` 为可选 MongoDB。业务配置示例使用与服务相同的编号，例如 `20-vw-user.yaml` 对应 `config/20-vw_user.example.yaml`。
+本目录的资源清单与 `config/` 配置示例统一使用两位数字前缀：`00` 为命名空间，`01` 为凭据示例，`02` 为网络策略，`10` 至 `19` 为基础设施，`20` 至 `23` 为业务服务，`90` 至 `91` 为可选 MongoDB。业务配置示例使用与服务相同的编号，例如 `20-vw-user.yaml` 对应 `config/20-vw_user.example.yaml`。
 
 `kustomization.yaml` 保留 Kustomize 识别的约定名称。编号用于文件列表排序，不建立 Kubernetes 就绪依赖；首次启动仍按下文分阶段操作，不能按数字顺序一次性应用全部 YAML。`01-secrets.example.yaml` 和 `config/` 示例不在聚合清单中；真实的 `local/` 文件名、Secret 名称、资源名称及命名空间不因重命名而改变。父目录原多节点方案不参与本轮文件重命名。
 
@@ -24,7 +24,7 @@
 | `15-jaeger.yaml` | 1 | videoweb，内存追踪数据 |
 | `16-rabbitmq.yaml` | 1 | videoweb，RabbitMQ 4.4.1、配置及管理界面 |
 | `17-elasticsearch.yaml` | 1 | videoweb，ES 认证及 TLS |
-| `18-kibana.yaml` | 1 | videoweb，ES 管理界面 |
+| `18-kibana.yaml`、`19-kibana-auth-init.yaml` | 1 | videoweb，ES 管理界面及后台账号初始化 Job |
 | `20-vw-user.yaml`、`21-vw-video.yaml`、`22-vw-gateway.yaml` | 各 1 | videoweb，业务服务 |
 | `23-async-service.yaml` | 1 | videoweb，注销重试消费者，无 HTTP/gRPC 监听端口 |
 | `00-namespace.yaml`、`02-network-policy.yaml` | 不适用 | 命名空间和项目 Pod 入站策略 |
@@ -153,7 +153,7 @@ imagePullSecrets:
 
 也可以复制整份示例到被 Git 忽略的 `local/secrets.yaml`，默认省略 `mongodb-auth`，替换所有凭据占位符，再用 YAML 多行块填入 PEM 和配置文件的完整内容。共享凭据在各配置中填相同的值。创建命名空间后直接应用填写完成的文件，省去分文件方式的五条 `create secret generic` 命令。
 
-实际凭据和 TLS 私钥保存在 `local/`。创建 Secret 后仍须按首次启动流程设置 ES 的 `kibana_system` 密码并初始化 MySQL 表结构。
+实际凭据和 TLS 私钥保存在 `local/`。创建 Secret 后，按首次启动流程初始化 MySQL 表结构，并通过 Kibana 初始化 Job 将密码同步给 ES 的 `kibana_system` 账号。
 
 ### 在 Linux 上生成 Secret
 
@@ -259,15 +259,21 @@ Redis PING 不代表槽已就绪，必须等待 `redis-single-init` 完成。该
 
 应用 `10-mysql.yaml` 会在 `videoweb` 新建独立实例，不会移动、复用或删除 `infrastructure` 中的实例和数据。导入 schema、检查账号或后续排障时均以 `videoweb/mysql-0` 为目标。本方案使用 `mysql-data` local-path PVC，同节点 Pod 重建复用数据库；节点故障、PVC 删除和一致性恢复按存储与备份说明处理。
 
-然后启动 ES，交互设置 kibana_system 密码，与 Secret 中 kibana-password 保持一致，再启动 Kibana：
+然后启动 ES。分阶段部署时，先等 ES 就绪，再创建同步 `elasticsearch-auth/kibana-password` 的 Job 和 Kibana。
 
 ```sh
 kubectl apply -f deploy/k8s/single-node/17-elasticsearch.yaml
 kubectl -n videoweb rollout status statefulset/elasticsearch --timeout=900s
-kubectl -n videoweb exec -it elasticsearch-0 -- bin/elasticsearch-reset-password -u kibana_system -i
+kubectl apply -f deploy/k8s/single-node/19-kibana-auth-init.yaml
 kubectl apply -f deploy/k8s/single-node/18-kibana.yaml
 kubectl -n videoweb rollout status deployment/kibana --timeout=600s
 ```
+
+Job 使用 `elasticsearch-tls/ca.crt` 校验 ES 的 HTTPS 证书。只有 `kibana_system` 的认证返回 `401` 时，Job 才会用 `elastic` 账号修改密码并复验。
+
+通过 Kustomize 同批提交 Job 和 Kibana 时，`wait-for-kibana-auth` 初始化容器会等到 `kibana-auth-init` 的 `Complete=True` 后才放行主容器。请保留已完成的 Job，供后续重建的 Kibana Pod 检查。排查时可查看 `kubectl -n videoweb logs job/kibana-auth-init` 和 `kubectl -n videoweb logs deployment/kibana -c wait-for-kibana-auth`。
+
+轮换密码时，更新 Secret 的 `kibana-password`。确认上一轮 Job 已结束后，删除旧 Job，再应用 `19-kibana-auth-init.yaml`。用 `kubectl -n videoweb wait --for=condition=complete job/kibana-auth-init --timeout=330s` 确认本轮同步完成，然后执行 `kubectl -n videoweb rollout restart deployment/kibana`，让新 Pod 从 Secret 加载密码。
 
 ES 关闭 mmap 以避免自动改主机 sysctl；允许 yellow 不代表存在可用副本。正式对外提供服务前另行评估固定镜像版本的安全支持、容量和升级兼容性。
 

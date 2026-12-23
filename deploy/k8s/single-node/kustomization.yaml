@@ -12,6 +12,7 @@ resources:
   - "16-rabbitmq.yaml"
   - "17-elasticsearch.yaml"
   - "18-kibana.yaml"
+  - "19-kibana-auth-init.yaml"
   - "20-vw-user.yaml"
   - "21-vw-video.yaml"
   - "22-vw-gateway.yaml"

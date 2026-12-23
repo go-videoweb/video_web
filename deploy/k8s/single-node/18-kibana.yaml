@@ -1,4 +1,4 @@
-# 需先设置 ES 中的 kibana_system 密码；界面默认只通过 port-forward 访问。
+# Kibana 主容器会等待 19-kibana-auth-init.yaml 中的 Job 完成。
 apiVersion: "v1"
 kind: "Service"
 metadata:
@@ -16,6 +16,38 @@ spec:
       # Kibana HTTP 界面；它再通过配置的 HTTPS 地址连接 ES。
       port: 5601
       targetPort: "http"
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: kibana-job-waiter
+  namespace: videoweb
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: kibana-job-waiter
+  namespace: videoweb
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    resourceNames: ["kibana-auth-init"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: kibana-job-waiter
+  namespace: videoweb
+subjects:
+  - kind: ServiceAccount
+    name: kibana-job-waiter
+    namespace: videoweb
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: kibana-job-waiter
 ---
 apiVersion: "apps/v1"
 kind: "Deployment"
@@ -35,6 +67,7 @@ spec:
         app.kubernetes.io/part-of: "videoweb"
     spec:
       automountServiceAccountToken: false
+      serviceAccountName: kibana-job-waiter
       nodeSelector:
         workload: "heavy"
       # 优先选择带 videoweb.io/preferred-worker=true 标签的节点，保留其他 heavy 节点作为候选。
@@ -49,6 +82,79 @@ spec:
                     operator: In
                     values: ["true"]
       terminationGracePeriodSeconds: 60
+      initContainers:
+        - name: wait-for-kibana-auth
+          image: docker.elastic.co/kibana/kibana:8.17.0
+          imagePullPolicy: IfNotPresent
+          command: ["/usr/share/kibana/node/glibc-217/bin/node", "-e"]
+          args:
+            - |
+              const { readFileSync } = require('node:fs');
+              const { setTimeout: sleep } = require('node:timers/promises');
+              const tokenPath = '/var/run/kibana-job-api/token';
+              const jobUrl = 'https://kubernetes.default.svc/apis/batch/v1/namespaces/videoweb/jobs/kibana-auth-init';
+
+              async function waitForJob() {
+                // 每次启动最多等待 330 秒，失败后由 kubelet 重试初始化容器。
+                const deadline = Date.now() + 330_000;
+                console.log('等待 kibana-auth-init Job 完成');
+                while (Date.now() < deadline) {
+                  // 每次请求都读取当前令牌，以适应 kubelet 的令牌轮换。
+                  const token = readFileSync(tokenPath, 'utf8').trim();
+                  const response = await fetch(jobUrl, {
+                    headers: { Authorization: 'Bearer ' + token },
+                    redirect: 'error',
+                    signal: AbortSignal.timeout(5000),
+                  }).catch(() => null);
+
+                  if (response?.ok) {
+                    const job = await response.json();
+                    const conditions = job.status?.conditions ?? [];
+                    if (conditions.some(c => c.status === 'True' && c.type === 'Complete')) {
+                      console.log('kibana-auth-init 已完成，可以启动 Kibana');
+                      return;
+                    }
+                    if (conditions.some(c => c.status === 'True' && ['Failed', 'FailureTarget'].includes(c.type))) {
+                      throw new Error('kibana-auth-init 失败，请查看 Job 日志');
+                    }
+                  } else if (response) {
+                    await response.body?.cancel();
+                    // 同批部署时可能先收到 404，继续等待 Job 创建。
+                    if (![404, 429].includes(response.status) && response.status < 500) {
+                      throw new Error('读取 kibana-auth-init 失败，HTTP ' + response.status);
+                    }
+                  }
+                  await sleep(2000);
+                }
+                throw new Error('等待 kibana-auth-init 超时');
+              }
+
+              waitForJob().catch(error => {
+                console.error(error.message);
+                process.exitCode = 1;
+              });
+          env:
+            - name: NODE_EXTRA_CA_CERTS
+              value: /var/run/kibana-job-api/ca.crt
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 25m
+              memory: 64Mi
+            limits:
+              cpu: 100m
+              memory: 128Mi
+          volumeMounts:
+            - name: kibana-job-api
+              mountPath: /var/run/kibana-job-api
+              readOnly: true
       containers:
         -
           name: "kibana"
@@ -164,6 +270,18 @@ spec:
             timeoutSeconds: 3
             failureThreshold: 6
       volumes:
+        # 短期 API 令牌和 CA 只投射到等待容器。
+        - name: kibana-job-api
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
         -
           name: "ca"
           # 只读投射证书材料；CA/证书/私钥用途不同，不应将私钥作为客户端 CA 使用。
