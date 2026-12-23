@@ -214,6 +214,8 @@ docker build --platform linux/amd64 -f async_service/Dockerfile -t "registry.hom
 
 `config/23-async_service.example.yaml` 使用集群内 Consul、RabbitMQ 和 Jaeger 地址，不连接 MySQL、Redis、MongoDB 或 ES。其 `rabbit` 与用户配置的 `data.rabbit` 及 `rabbitmq-auth` 必须使用相同账号、密码、vhost。已有用户配置 Secret 需补上 `data.rabbit` 并重启用户服务，才能发送注销重试消息。用户配置原有 RPC 超时为 120 秒，与消费者 `retry.rpc_timeout` 保持一致。
 
+`23-async-service.yaml` 通过镜像的 `ENTRYPOINT` 启动 `/app/async_service`，并传入 `-conf /etc/videoweb/config.yaml`。
+
 默认最多同时等待或执行 500 条任务；从消息接收时刻开始按 64、128、256、512、1024 秒退避，自动重试最多 5 次。Direct 交换机 `retry_exchange`、队列 `retry_queue1` 和绑定键 `retry_queue` 由应用声明，无需手工预建。
 
 异步 Deployment 使用单副本 Recreate、非 root 用户、独立配置 Secret 和独立 local-path tmp PVC，不挂载媒体卷。既有网络策略通过 `part-of: videoweb` 标签允许访问 RabbitMQ、Consul 和用户 RPC，无需额外开放入站端口。没有 Service 或 TCP 探针；Pod Running/Ready 只代表容器状态，订阅和真实注销仍需另行验证。启动或消费出错会退出，Kubernetes 会重启容器。

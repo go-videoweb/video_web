@@ -339,6 +339,7 @@ def main():
     require(worker["spec"]["strategy"]["type"] == "Recreate", "Async update strategy")
     container = worker["spec"]["template"]["spec"]["containers"][0]
     require(container["image"] == "registry.home.arpa:5000/videoweb/async_service:v0.1.0", "Async image")
+    require("command" not in container, "Async must use the image ENTRYPOINT")
     require(container["args"] == ["-conf", "/etc/videoweb/config.yaml"], "Async config path")
     require(not container.get("ports"), "Async has no listening ports")
     redis_init = load_documents(ROOT / "12-redis-init.yaml")[0]

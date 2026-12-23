@@ -46,7 +46,7 @@ spec:
         - name: async-service
           image: registry.home.arpa:5000/videoweb/async_service:v0.1.0
           imagePullPolicy: IfNotPresent
-          command: ["/app/service"]
+          # 由镜像的 ENTRYPOINT 启动 /app/async_service。
           args: ["-conf", "/etc/videoweb/config.yaml"]
           env:
             - name: GOMEMLIMIT
