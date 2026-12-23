@@ -224,6 +224,24 @@ class LocalPathStorageTests(unittest.TestCase):
             policy["spec"]["ingress"][0]["from"],
         )
 
+    def test_mysql_and_rabbitmq_start_as_the_image_service_user(self):
+        """在渲染后的工作负载中固定服务用户，避免运行镜像的 root 身份切换流程。"""
+        output = CHECKS.run_check(["kubectl", "kustomize", str(ROOT)])
+        documents = CHECKS.yaml.load_all(output, Loader=CHECKS.UniqueKeyLoader)
+        states = {
+            doc["metadata"]["name"]: doc["spec"]["template"]["spec"]
+            for doc in documents if doc["kind"] == "StatefulSet"
+        }
+        for name, claim in (("mysql", "mysql-data"), ("rabbitmq", "rabbitmq-data")):
+            pod = states[name]
+            context = pod["containers"][0]["securityContext"]
+            self.assertTrue(context["runAsNonRoot"])
+            self.assertEqual((context["runAsUser"], context["runAsGroup"]), (999, 999))
+            self.assertEqual(
+                next(v for v in pod["volumes"] if v["name"] == "data")["persistentVolumeClaim"]["claimName"],
+                claim,
+            )
+
     def test_mysql_bootstrap_matches_application_database(self):
         """初始化与两个服务共用 videoweb，并单独保留 DTM 屏障库授权。"""
         script = (ROOT / "mysql-init" / "01-databases.sh").read_text(encoding="utf-8")

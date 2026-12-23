@@ -77,6 +77,11 @@ spec:
           name: "mysql"
           imagePullPolicy: "IfNotPresent"
           image: "mysql:8.0.42"
+          # 直接以镜像内的 mysql 用户启动，绕过入口脚本用 gosu 切换身份的步骤。
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 999
+            runAsGroup: 999
           args:
             - "--datadir=/var/lib/mysql/data"
             - "--innodb-buffer-pool-size=256M"

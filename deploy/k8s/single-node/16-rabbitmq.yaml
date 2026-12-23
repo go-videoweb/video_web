@@ -116,6 +116,11 @@ spec:
           name: "rabbitmq"
           imagePullPolicy: "IfNotPresent"
           image: "rabbitmq:4.4.1-management"
+          # 直接以镜像内的 rabbitmq 用户启动，绕过入口脚本用 gosu 切换身份的步骤。
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 999
+            runAsGroup: 999
           env:
             -
               # 空数据目录初始化时创建的默认 RabbitMQ 用户名；不会覆盖已有用户。
