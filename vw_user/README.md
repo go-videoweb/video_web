@@ -74,5 +74,5 @@ docker build --platform linux/amd64 -f vw_user/Dockerfile -t "videoweb/vw_user:<
 
 接口变更同步维护 proto、生成代码、service、biz、data 和网关/下游调用链。按范围使用 `make api`、`make config`、`make wire`；已有生成代码可直接构建，无须先运行 `make all`、全量 `go generate` 或 GORM 生成。
 
-`internal/data/test_helper.go` 含真实数据库初始化，不能把全模块测试视为纯离线检查。注销联调使用可丢弃的专用账号，验证数据库、媒体和 RabbitMQ 完整链路。离线测试、编译成功或 Pod Ready 不能替代真实业务验证。
+`internal/data` 导入时不会连接数据库。执行 `cmd/gorm_gen` 的生成器测试、基准或 `internal/data/dal/tests` 的集成测试仍需要真实 MySQL。注销联调使用可丢弃的专用账号，验证数据库、媒体和 RabbitMQ 完整链路。
 
