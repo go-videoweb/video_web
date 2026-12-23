@@ -96,14 +96,6 @@ def validate_local_storage(document):
     pod = spec["template"]["spec"]
     volumes = {volume["name"]: volume for volume in pod.get("volumes", [])}
     for volume in volumes.values():
-        if name == "kibana" and set(volume) == {"name", "projected"} and volume["name"] == "kibana-job-api":
-            # API 令牌仅供读取初始化 Job，由 kubelet 投射给等待容器。
-            users = [
-                c["name"] for c in pod["containers"] + pod.get("initContainers", [])
-                if any(m["name"] == volume["name"] for m in c.get("volumeMounts", []))
-            ]
-            require(users == ["wait-for-kibana-auth"], "Kibana Job API volume must be init-only")
-            continue
         if name == "vw-frontend" and volume == {"name": "temp", "emptyDir": {}}:
             # Nginx 以只读根文件系统运行，启动配置和缓冲文件写入临时目录。
             require({"name": "temp", "mountPath": "/tmp"} in pod["containers"][0]["volumeMounts"], "Frontend writable /tmp")

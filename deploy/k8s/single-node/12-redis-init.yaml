@@ -9,6 +9,8 @@ spec:
   backoffLimit: 3
   # 整个 Job 的运行时限，单位秒，含等待依赖；到期会终止仍运行的 Pod 并标记失败。
   activeDeadlineSeconds: 900
+  # Job 成功或最终失败后保留一小时，便于查看日志。
+  ttlSecondsAfterFinished: 3600
   template:
     metadata:
       labels:

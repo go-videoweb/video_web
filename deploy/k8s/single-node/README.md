@@ -253,7 +253,7 @@ kubectl -n videoweb rollout status statefulset/consul --timeout=600s
 kubectl -n videoweb rollout status statefulset/dtm --timeout=600s
 ```
 
-Redis PING 不代表槽已就绪，必须等待 `redis-single-init` 完成。该 Job 仅初始化新单成员节点，遇到旧多成员或部分槽状态会失败并等待人工处理。
+Redis PING 只检查进程能否响应。首次部署须等待 `redis-single-init` 完成并确认槽就绪。该 Job 仅初始化新单成员节点，遇到旧多成员或部分槽状态会失败并等待人工处理。Job 已清理时，直接检查 Redis 的 `cluster info`，确认 `cluster_state:ok`、`cluster_slots_assigned:16384` 和 `cluster_size:1`。
 
 首次启动会创建 `videoweb`、`dtm_barrier` 和应用账号，然后导入业务表及 `dtm_barrier.barrier`。启动应用前检查建表结果，必要种子数据另行准备。初始化脚本仅对空数据目录生效，已有实例须单独核对库、账号授权和数据，增量迁移须依照数据库当前版本执行。
 
@@ -271,9 +271,11 @@ kubectl -n videoweb rollout status deployment/kibana --timeout=600s
 
 Job 使用 `elasticsearch-tls/ca.crt` 校验 ES 的 HTTPS 证书。只有 `kibana_system` 的认证返回 `401` 时，Job 才会用 `elastic` 账号修改密码并复验。
 
-通过 Kustomize 同批提交 Job 和 Kibana 时，`wait-for-kibana-auth` 初始化容器会等到 `kibana-auth-init` 的 `Complete=True` 后才放行主容器。请保留已完成的 Job，供后续重建的 Kibana Pod 检查。排查时可查看 `kubectl -n videoweb logs job/kibana-auth-init` 和 `kubectl -n videoweb logs deployment/kibana -c wait-for-kibana-auth`。
+通过 Kustomize 同批提交 Job 和 Kibana 时，`wait-for-kibana-auth` 初始化容器会用 Secret 中的 `kibana_system` 凭据请求 ES 的认证接口，收到 HTTP 200 后启动主容器。Kibana Pod 重建时执行同样的检查。升级旧环境时，先应用 `18-kibana.yaml` 并确认 Kibana 就绪，再更新初始化 Job 的 TTL，避免旧等待容器仍需要已清理的 Job。
 
-轮换密码时，更新 Secret 的 `kibana-password`。确认上一轮 Job 已结束后，删除旧 Job，再应用 `19-kibana-auth-init.yaml`。用 `kubectl -n videoweb wait --for=condition=complete job/kibana-auth-init --timeout=330s` 确认本轮同步完成，然后执行 `kubectl -n videoweb rollout restart deployment/kibana`，让新 Pod 从 Secret 加载密码。
+`redis-single-init` 和 `kibana-auth-init` 在进入 `Complete` 或 `Failed` 状态 1 小时后，由 Kubernetes 自动清理 Job 和所属 Pod。单次 Pod 报错后若 Job 仍在重试，TTL 尚未开始。请在保留期内用 `kubectl -n videoweb logs job/redis-single-init` 或 `kubectl -n videoweb logs job/kibana-auth-init` 查看日志。Kibana 认证检查日志可用 `kubectl -n videoweb logs deployment/kibana -c wait-for-kibana-auth` 查看。清理后再次应用包含这些 Job 的清单会重新创建它们。
+
+轮换密码时，更新 Secret 的 `kibana-password`。如果上一轮已结束但仍在保留期内，先删除该 Job，再应用 `19-kibana-auth-init.yaml`。用 `kubectl -n videoweb wait --for=condition=complete job/kibana-auth-init --timeout=330s` 确认本轮同步完成，然后执行 `kubectl -n videoweb rollout restart deployment/kibana`，让新 Pod 从 Secret 加载密码。
 
 ES 关闭 mmap 以避免自动改主机 sysctl；允许 yellow 不代表存在可用副本。正式对外提供服务前另行评估固定镜像版本的安全支持、容量和升级兼容性。
 

@@ -7,6 +7,8 @@ metadata:
 spec:
   backoffLimit: 6
   activeDeadlineSeconds: 300
+  # Job 成功或最终失败后保留一小时，便于查看日志。
+  ttlSecondsAfterFinished: 3600
   podFailurePolicy:
     rules:
       # 配置或认证失败时立即结束。连接暂不可用时，交由 Job 重试。
