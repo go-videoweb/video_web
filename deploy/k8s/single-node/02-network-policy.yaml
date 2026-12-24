@@ -1,0 +1,20 @@
+# NetworkPolicy 控制 Pod 的三/四层访问，必须由支持该能力的 CNI 执行。
+# 此策略允许 videoweb 命名空间内带项目标签的 Pod 互访。
+# Ingress 表示入站方向，不是 Ingress API；本策略不限制出站、DNS 或 SMTP。
+# 规则未声明 ports，因此匹配的项目 Pod 可以访问目标 Pod 的全部端口。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: videoweb-internal
+  namespace: videoweb
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/part-of: videoweb
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/part-of: videoweb

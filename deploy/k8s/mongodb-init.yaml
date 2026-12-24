@@ -1,0 +1,64 @@
+# 只初始化新的单成员 rs0，不对已有副本集执行 reconfig。
+apiVersion: "batch/v1"
+kind: "Job"
+metadata:
+  name: "mongodb-rs-init"
+  namespace: "infrastructure"
+spec:
+  # Job 失败重试上限，也会计入 OnFailure 容器重启；耗尽后标记失败，不能当作无限自动修复。
+  backoffLimit: 3
+  # 整个 Job 的运行时限，单位秒，含等待依赖；到期会终止仍运行的 Pod 并标记失败。
+  activeDeadlineSeconds: 900
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: "mongodb-rs-init"
+        app.kubernetes.io/part-of: "videoweb"
+    spec:
+      nodeSelector:
+        workload: "heavy"
+      automountServiceAccountToken: false
+      # 失败退出时重启本 Pod 内的容器；成功结束不重启。已完成 Job 不会因数据库 Pod 重建自动重跑。
+      restartPolicy: "OnFailure"
+      containers:
+        -
+          name: "mongodb-rs-init"
+          image: "mongo:8.0"
+          # 只对未初始化的 rs0 执行 initiate，已有配置仅核验单成员和稳定地址；不执行 reconfig 或数据恢复。
+          command:
+            - "sh"
+            - "-ec"
+            - |-
+              # 通过稳定 DNS 初始化 rs0；已有成员不重配，只验证预期成员。
+              export MONGO_HOST="mongodb-0.mongodb-headless.infrastructure.svc.cluster.local"
+              until mongosh --quiet --host "$MONGO_HOST" --username admin --password "$MONGO_ROOT_PASSWORD" --authenticationDatabase admin --eval 'quit(db.adminCommand({ping:1}).ok ? 0 : 1)'; do sleep 3; done
+              mongosh --quiet --host "$MONGO_HOST" --username admin --password "$MONGO_ROOT_PASSWORD" --authenticationDatabase admin --eval '
+              const host = process.env.MONGO_HOST + ":27017";
+              try {
+                const config = rs.conf();
+                if (config._id !== "rs0" || config.members.length !== 1 || config.members[0].host !== host) {
+                  throw new Error("Unexpected replica set; inspect manually");
+                }
+              } catch (error) {
+                if (error.code !== 94) throw error;
+                const result = rs.initiate({_id:"rs0", members:[{_id:0, host}]});
+                if (!result.ok) throw new Error(JSON.stringify(result));
+              }
+              '
+              until mongosh --quiet --host "$MONGO_HOST" --username admin --password "$MONGO_ROOT_PASSWORD" --authenticationDatabase admin --eval 'quit(db.adminCommand({hello:1}).isWritablePrimary ? 0 : 1)'; do sleep 3; done
+          env:
+            -
+              # 初始化 Job 使用的 MongoDB 管理员密码，仅用于初始化/验证 rs0，不是业务账号密码。
+              # 凭据来源：本命名空间 Secret mongodb-auth/root-password；此处只引用，不写入明文。
+              name: "MONGO_ROOT_PASSWORD"
+              valueFrom:
+                secretKeyRef:
+                  name: "mongodb-auth"
+                  key: "root-password"
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "64Mi"
+            limits:
+              cpu: "500m"
+              memory: "256Mi"

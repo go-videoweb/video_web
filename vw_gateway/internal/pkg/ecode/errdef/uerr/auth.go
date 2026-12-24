@@ -5,6 +5,9 @@ import (
 	"vw_gateway/internal/pkg/ecode"
 )
 
+// ErrSessionUserNotFound 表示当前会话对应的账号已不存在。
+var ErrSessionUserNotFound = kerr.New(ecode.SessionUserNotFound, "SESSION_USER_NOT_FOUND", "当前登录账号不存在")
+
 func init() {
 	ErrTokenMissing = kerr.New(ecode.AUTH_TokenMissing, "token缺失", "token缺失")
 	ErrTokenInvalid = kerr.New(ecode.AUTH_TokenInvalid, "token无效", "token无效")

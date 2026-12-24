@@ -1,0 +1,159 @@
+# 同步 Elasticsearch 内置 kibana_system 账号与 Kibana 使用的 Secret。
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: kibana-auth-init
+  namespace: videoweb
+spec:
+  backoffLimit: 6
+  activeDeadlineSeconds: 300
+  # Job 成功或最终失败后保留一小时，便于查看日志。
+  ttlSecondsAfterFinished: 3600
+  podFailurePolicy:
+    rules:
+      # 配置或认证失败时立即结束。连接暂不可用时，交由 Job 重试。
+      - action: FailJob
+        onExitCodes:
+          operator: In
+          values: [2]
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kibana-auth-init
+        app.kubernetes.io/part-of: videoweb
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      nodeSelector:
+        workload: heavy
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference:
+                matchExpressions:
+                  - key: videoweb.io/preferred-worker
+                    operator: In
+                    values: ["true"]
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: sync-password
+          # 复用与 Kibana 同版本镜像内置的 Node.js 和 HTTPS 客户端。
+          image: docker.elastic.co/kibana/kibana:8.17.0
+          imagePullPolicy: IfNotPresent
+          command: ["/usr/share/kibana/node/glibc-217/bin/node", "-e"]
+          args:
+            - |
+              const fs = require('node:fs');
+              const https = require('node:https');
+
+              // 使用证书 SAN 覆盖的集群内域名连接 Elasticsearch，并信任挂载的 CA。
+              const endpoint = 'https://elasticsearch.videoweb.svc.cluster.local:9200';
+              const authenticate = '/_security/_authenticate';
+              const changePassword = '/_security/user/kibana_system/_password';
+              // 两个密码均来自 Secret。elastic 密码仅用于调用更新密码的 API。
+              const adminPassword = process.env.ELASTIC_PASSWORD;
+              const kibanaPassword = process.env.KIBANA_PASSWORD;
+              const ca = fs.readFileSync('/etc/elasticsearch-ca/ca.crt');
+
+              // GET 用于认证，POST 携带密码更新的 JSON。每次请求最多等待 8 秒。
+              function request(path, user, password, body) {
+                const headers = {};
+                if (body !== undefined) {
+                  headers['Content-Type'] = 'application/json';
+                  headers['Content-Length'] = Buffer.byteLength(body);
+                }
+                return new Promise((resolve, reject) => {
+                  const req = https.request(endpoint + path, {
+                    method: body === undefined ? 'GET' : 'POST',
+                    auth: user + ':' + password,
+                    ca,
+                    headers,
+                    signal: AbortSignal.timeout(8000),
+                  }, res => {
+                    // 消费响应直到结束，只返回状态码，避免把响应正文写入日志。
+                    res.resume();
+                    res.on('error', reject);
+                    res.on('end', () => resolve(res.statusCode));
+                  });
+                  req.on('error', reject);
+                  req.end(body);
+                });
+              }
+
+              // 429 和 5xx 用退出码 1 交给 Job 重试，其余异常状态用退出码 2 直接结束 Job。
+              function fail(step, status) {
+                console.error(step + ': HTTP ' + status);
+                process.exitCode = status === 429 || status >= 500 ? 1 : 2;
+              }
+
+              async function syncPassword() {
+                if (!adminPassword || !kibanaPassword) {
+                  console.error('缺少 Elasticsearch 或 Kibana 密码');
+                  process.exitCode = 2;
+                  return;
+                }
+                // 先验证 Secret 中的密码。已匹配时直接完成，所以重复运行不会再次更新。
+                const status = await request(authenticate, 'kibana_system', kibanaPassword);
+                if (status === 200) {
+                  console.log('kibana_system 认证成功，无需更新密码');
+                  return;
+                }
+                if (status !== 401) return fail('核对 Kibana 认证失败', status);
+
+                // 只有首次认证返回 401 才尝试同步密码。更新成功后用 Kibana 账号复验。
+                const changed = await request(changePassword, 'elastic', adminPassword,
+                  JSON.stringify({ password: kibanaPassword }));
+                if (changed !== 200) return fail('设置 kibana_system 密码失败', changed);
+
+                const verified = await request(authenticate, 'kibana_system', kibanaPassword);
+                if (verified !== 200) return fail('密码更新后复验失败', verified);
+                console.log('kibana_system 密码已同步，认证复验通过');
+              }
+
+              // 请求异常只记录错误代号，由 Job 按重试上限和总时限处理。
+              syncPassword().catch(error => {
+                const code = error.code;
+                console.error('Elasticsearch HTTPS 请求失败：' +
+                  (typeof code === 'string' && /^[A-Z0-9_]+$/.test(code) ? code : 'REQUEST_FAILED'));
+                process.exitCode = 1;
+              });
+          env:
+            - name: ELASTIC_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: elasticsearch-auth
+                  key: elastic-password
+            - name: KIBANA_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: elasticsearch-auth
+                  key: kibana-password
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          volumeMounts:
+            - name: elasticsearch-ca
+              mountPath: /etc/elasticsearch-ca
+              readOnly: true
+      volumes:
+        - name: elasticsearch-ca
+          secret:
+            secretName: elasticsearch-tls
+            items:
+              - key: ca.crt
+                path: ca.crt

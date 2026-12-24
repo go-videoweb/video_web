@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"strings"
 
@@ -50,15 +51,7 @@ func (f *ffBase[T]) SetLogLevel(level string) T {
 
 // Run 执行命令并丢弃标准输出；ctx 控制子进程，失败时保留执行错误和标准错误输出。
 func (f *ffBase[T]) Run(ctx context.Context) error {
-	command := exec.CommandContext(ctx, f.command, f.buildArguments()...)
-	var stderr bytes.Buffer
-	command.Stderr = &stderr
-
-	err := command.Run()
-	if err != nil {
-		return f.commandError(ctx, err, stderr.Bytes())
-	}
-	return nil
+	return f.run(ctx, nil)
 }
 
 // RunCombinedOutput 执行命令并返回合并后的输出；即使失败也保留已读取的输出。
@@ -69,6 +62,27 @@ func (f *ffBase[T]) RunCombinedOutput(ctx context.Context) ([]byte, error) {
 		return output, f.commandError(ctx, err, output)
 	}
 	return output, nil
+}
+
+// runOutput 使用 ctx 执行命令并返回标准输出，失败时将标准错误附到执行错误。
+// 例如探测时长时，返回的秒数字符串不会混入 ffprobe 的诊断文本。
+func (f *ffBase[T]) runOutput(ctx context.Context) ([]byte, error) {
+	var stdout bytes.Buffer
+	err := f.run(ctx, &stdout)
+	return stdout.Bytes(), err
+}
+
+// run 使用 ctx 控制子进程，将标准输出写入 stdout，失败时返回附带标准错误的执行错误。
+// 例如 f.run(ctx, nil) 会丢弃标准输出，仍保留失败诊断。
+func (f *ffBase[T]) run(ctx context.Context, stdout io.Writer) error {
+	command := exec.CommandContext(ctx, f.command, f.buildArguments()...)
+	var stderr bytes.Buffer
+	command.Stdout = stdout
+	command.Stderr = &stderr
+	if err := command.Run(); err != nil {
+		return f.commandError(ctx, err, stderr.Bytes())
+	}
+	return nil
 }
 
 // commandError 保留进程失败原因；取消导致的进程退出也能用 errors.Is 识别 context 错误。

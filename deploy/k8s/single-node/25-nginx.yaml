@@ -1,0 +1,96 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: videoweb-nginx
+  namespace: videoweb
+  labels:
+    app.kubernetes.io/name: videoweb-nginx
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: videoweb-nginx
+      app.kubernetes.io/component: edge-proxy
+  template:
+    metadata:
+      labels:
+        # 入口只匹配专用放行策略，服务间互访策略通过另一组标签匹配。
+        app.kubernetes.io/name: videoweb-nginx
+        app.kubernetes.io/component: edge-proxy
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector:
+        workload: heavy
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference:
+                matchExpressions:
+                  - key: videoweb.io/preferred-worker
+                    operator: In
+                    values: ["true"]
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        fsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: nginx
+          image: nginx:1.28-alpine
+          imagePullPolicy: IfNotPresent
+          command: [nginx]
+          args: [-c, /etc/nginx/videoweb/nginx.conf, -g, "daemon off;"]
+          ports:
+            - name: http
+              containerPort: 8080
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              cpu: 500m
+              memory: 128Mi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/nginx/videoweb
+              readOnly: true
+            - name: temp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: videoweb-nginx-config
+        - name: temp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: videoweb-nginx
+  namespace: videoweb
+  labels:
+    app.kubernetes.io/name: videoweb-nginx
+spec:
+  type: NodePort
+  # 公网节点可转发到运行入口 Pod 的工作节点。
+  externalTrafficPolicy: Cluster
+  selector:
+    app.kubernetes.io/name: videoweb-nginx
+    app.kubernetes.io/component: edge-proxy
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      nodePort: 30081

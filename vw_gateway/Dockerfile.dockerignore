@@ -1,0 +1,20 @@
+# 仅用于 vw_gateway/Dockerfile，构建上下文为后端仓库根目录。
+**
+!util/
+!util/**
+!vw_user/
+!vw_user/**
+!vw_video/
+!vw_video/**
+!vw_gateway/
+!vw_gateway/**
+!resources/
+!resources/default/
+!resources/default/avatar.jpg
+**/configs/**
+**/deploy/**
+**/bin/**
+**/.git/**
+**/.idea/**
+**/*_test.go
+vw_gateway/img.png

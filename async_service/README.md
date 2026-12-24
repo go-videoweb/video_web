@@ -18,6 +18,29 @@ go run ./cmd/async_service -conf ./configs/config.yaml
 
 正常关闭时先取消接收、退避等待和执行中的任务，待消费循环退出、订阅关闭后，再释放用户 RPC、AMQP 和 HTTP 空闲连接。向 AMQP 关闭操作传入最长 5 秒的 context；SDK 底层 TCP 关闭仍有独立等待机制，此值不是完整关闭耗时的硬上限。重复停止安全。显式关闭 SDK 的自动重连和拓扑恢复，不增加失败任务补投。
 
+## 容器镜像
+
+四个服务的 Dockerfile 均使用 `golang:1.25-bookworm` 构建，与各模块已有的 `go 1.25.0` 声明一致。异步服务的独立 Dockerfile 只编译正式入口，并以非 root 用户运行；不安装 ffmpeg，也不声明 HTTP/gRPC 端口。
+
+以下命令从后端仓库根目录 `video_web_backend/` 执行，不能以 `async_service/` 为构建上下文，因为依赖通过本地 `replace` 引用兄弟模块：
+
+```sh
+docker build --platform linux/amd64 -f async_service/Dockerfile -t "videoweb/async_service:<tag>" .
+docker run --rm --mount type=bind,src="$(pwd)/async_service/configs/config.yaml",dst=/etc/videoweb/config.yaml,readonly "videoweb/async_service:<tag>"
+```
+
+`<tag>` 是版本占位符，执行前替换为实际标签，构建和运行使用同一标签。部署到 k3s 时同步调整 Deployment 的 image，或使用其当前约定的标签。
+
+`Dockerfile.dockerignore` 排除本机配置、部署凭据、媒体和测试文件；运行配置不写入镜像，挂载文件须允许容器 UID/GID 1000 读取。运行时配置中的 Consul、RabbitMQ 和用户服务地址必须能从容器网络访问，不能直接使用宿主机的 `localhost`。
+
+k3s 部署也使用 `async_service/Dockerfile` 构建的独立镜像，不需要 `SERVICE` 参数，配置路径保持 `/etc/videoweb/config.yaml`。
+
+### Dockerfile 解析器下载失败
+
+若报错包含 `docker.io/docker/dockerfile:1` 和 `failed size validation`，失败发生在 BuildKit 下载外部 Dockerfile 解析器时，尚未执行 Go 编译。大小不匹配说明收到的内容与描述符不一致，可能与构建缓存、registry mirror 或代理链路有关，仅凭此错误无法确定根因。
+
+各服务 Dockerfile 使用内置解析器，不再声明 `# syntax=docker/dockerfile:1`，当前指令不需要额外前端。先确认构建使用的是更新后的文件，再重试。基础镜像仍需正常拉取；如果类似错误转而出现在基础镜像上，应单独拉取对应镜像、检查 Docker Desktop 的代理和镜像加速配置，并根据实际构建器排查缓存。
+
 ## 生成与验证
 
 配置结构应从 `internal/conf/conf.proto` 生成，Wire 从 `cmd/async_service/wire.go` 生成，不手改生成文件。本机 protoc 无法运行时，可使用 Buf 配合现有 protoc-gen-go 定向生成配置，再单独执行 Wire，避免运行其他服务的 GORM 生成流程。

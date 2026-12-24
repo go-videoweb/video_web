@@ -1,0 +1,205 @@
+# 在 videoweb 新建项目专用 MySQL；空数据目录首次启动时建库、授权并导入表结构。
+# 数据使用本清单声明的 local-path PVC；Pod 重建不清空，节点故障仍需 VolSync/restic 恢复。
+apiVersion: "v1"
+kind: "Service"
+metadata:
+  name: "mysql-headless"
+  namespace: "videoweb"
+spec:
+  selector:
+    app.kubernetes.io/name: "mysql"
+    app.kubernetes.io/part-of: "videoweb"
+  # port 是 Service 通信端口；targetPort 按名称匹配 Pod 中的 containerPort，不是另一个 Service。
+  # 未指定 type 时默认为 ClusterIP，不会将这些端口发布成 节点 IP:端口；访问仍受网络策略限制。
+  ports:
+    -
+      name: "mysql"
+      # MySQL SQL 客户端入口，不表示已经创建业务表。
+      port: 3306
+      targetPort: "mysql"
+  # None 表示 Headless Service，不分配虚拟 IP，DNS 直接发布 Pod 地址；不是公网入口。
+  clusterIP: "None"
+  # 引导阶段即使 Pod 未 Ready 也发布其地址，避免成员发现/初始化等待就绪形成循环；不能据此判断业务健康。
+  publishNotReadyAddresses: true
+---
+apiVersion: "v1"
+kind: "Service"
+metadata:
+  name: "mysql"
+  namespace: "videoweb"
+spec:
+  selector:
+    app.kubernetes.io/name: "mysql"
+    app.kubernetes.io/part-of: "videoweb"
+  # port 是 Service 通信端口；targetPort 按名称匹配 Pod 中的 containerPort，不是另一个 Service。
+  # 未指定 type 时默认为 ClusterIP，不会将这些端口发布成 节点 IP:端口；访问仍受网络策略限制。
+  ports:
+    -
+      name: "mysql"
+      # MySQL SQL 客户端入口，不表示已经创建业务表。
+      port: 3306
+      targetPort: "mysql"
+---
+apiVersion: "apps/v1"
+kind: "StatefulSet"
+metadata:
+  name: "mysql"
+  namespace: "videoweb"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: "mysql"
+      app.kubernetes.io/part-of: "videoweb"
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: "mysql"
+        app.kubernetes.io/part-of: "videoweb"
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector:
+        workload: "heavy"
+      # 优先选择带 videoweb.io/preferred-worker=true 标签的节点，保留其他 heavy 节点作为候选。
+      # 权重参与调度评分，不保证一定选中该节点，也不会迁移已经运行的 Pod。
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference:
+                matchExpressions:
+                  - key: videoweb.io/preferred-worker
+                    operator: In
+                    values: ["true"]
+      terminationGracePeriodSeconds: 60
+      containers:
+        -
+          name: "mysql"
+          imagePullPolicy: "IfNotPresent"
+          image: "mysql:8.0.42"
+          # 直接以镜像内的 mysql 用户启动，绕过入口脚本用 gosu 切换身份的步骤。
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 999
+            runAsGroup: 999
+          args:
+            - "--datadir=/var/lib/mysql/data"
+            - "--innodb-buffer-pool-size=256M"
+            - "--max-connections=100"
+          # 仅声明容器端口名称/协议，供 Service 和探针引用；不会让进程自动监听，也不发布宿主机端口。
+          ports:
+            -
+              name: "mysql"
+              containerPort: 3306
+          env:
+            -
+              # 空数据目录首次初始化时的 MySQL root 密码，也用于本清单探针；不会自动轮换已有密码。
+              # 凭据来源：本命名空间 Secret mysql-auth/root-password；此处只引用，不写入明文。
+              name: "MYSQL_ROOT_PASSWORD"
+              valueFrom:
+                secretKeyRef:
+                  name: "mysql-auth"
+                  key: "root-password"
+            -
+              # 自定义初始化脚本创建 videoweb 账号时使用的密码；仅允许字母、数字、下划线和连字符。
+              # 凭据来源：本命名空间 Secret mysql-auth/app-password；此处只引用，不写入明文。
+              name: "MYSQL_APP_PASSWORD"
+              valueFrom:
+                secretKeyRef:
+                  name: "mysql-auth"
+                  key: "app-password"
+          volumeMounts:
+            -
+              name: "bootstrap"
+              # 官方数据库镜像只在空数据目录初始化时执行这里的脚本，不是每次重启都运行的迁移。
+              mountPath: "/docker-entrypoint-initdb.d"
+              readOnly: true
+            -
+              name: "schema-sql"
+              # SQL 与入口目录分开，避免 MySQL 直接执行没有指定目标库的 SQL 文件。
+              mountPath: "/bootstrap"
+              readOnly: true
+            -
+              name: "data"
+              # MySQL 数据根目录；进程实际使用其 data 子目录，切换挂载不会自动迁移旧库。
+              mountPath: "/var/lib/mysql"
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "1500m"
+              memory: "1Gi"
+          # 使用 root 执行 SELECT 1，等待 SQL 服务和认证可用；不验证业务 schema 或种子数据。
+          # startup 成功前不执行 readiness/liveness；连续失败达到 failureThreshold 后重启容器。
+          # periodSeconds 是间隔秒数，timeoutSeconds 是单次超时秒数，failureThreshold 是连续失败次数。
+          startupProbe:
+            exec:
+              command:
+                - "sh"
+                - "-ec"
+                - "MYSQL_PWD=\"$MYSQL_ROOT_PASSWORD\" mysql -h 127.0.0.1 -uroot -Nse \"SELECT 1\""
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 60
+          # 使用 root 执行 SELECT 1；通过不代表业务库中的表或 dtm_barrier.barrier 已准备好。
+          # 失败只标记 Pod 未就绪，不重启容器；普通 Service 会按就绪状态选择后端。
+          readinessProbe:
+            exec:
+              command:
+                - "sh"
+                - "-ec"
+                - "MYSQL_PWD=\"$MYSQL_ROOT_PASSWORD\" mysql -h 127.0.0.1 -uroot -Nse \"SELECT 1\""
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          # 只检查 MySQL TCP 端口，不执行写操作，也不检查业务表。
+          # 连续失败达到阈值才重启容器，不等于删除或重建 Pod；数据是否保留仍由挂载卷决定。
+          livenessProbe:
+            tcpSocket:
+              port: "mysql"
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+            initialDelaySeconds: 30
+      volumes:
+        -
+          name: "data"
+          # 独立 local-path PVC；Pod 重建继续挂载原卷，绑定节点故障需恢复备份。
+          persistentVolumeClaim:
+            claimName: "mysql-data"
+        -
+          name: "bootstrap"
+          # mysql-bootstrap 由 Kustomize 或分阶段部署命令从 mysql-init/ 中的三个脚本创建。
+          # 脚本仅在空数据目录初始化时执行。
+          configMap:
+            name: "mysql-bootstrap"
+        -
+          name: "schema-sql"
+          configMap:
+            name: "mysql-schema-sql"
+  # Headless Service 提供稳定 DNS/身份，数据由独立 PVC 保留；不能自动跨节点迁移。
+  serviceName: "mysql-headless"
+  podManagementPolicy: "Parallel"
+
+---
+# mysql-data：由集群已有 local-path StorageClass 动态制备，不创建或修改 StorageClass。
+# ReadWriteOnce 表示同一节点读写；首次绑定遵循现有 StorageClass 的绑定策略。
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mysql-data
+  namespace: videoweb
+  labels:
+    app.kubernetes.io/name: mysql
+    app.kubernetes.io/part-of: videoweb
+    # 备份范围提示，不会单独触发 VolSync；scratch/credential 通常不纳入业务备份。
+    videoweb.io/backup-scope: data
+spec:
+  storageClassName: local-path
+  accessModes: [ReadWriteOnce]
+  volumeMode: Filesystem
+  resources:
+    requests:
+      # 容量请求；local-path 是否限制实际用量取决于 provisioner/底层文件系统。
+      storage: 10Gi

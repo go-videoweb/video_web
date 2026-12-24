@@ -1,0 +1,19 @@
+# 密码须与 rabbitmq-auth 的 password 和用户服务 data.rabbit.password 一致。
+# 真实配置放在 local/，通过 async-service-config Secret 提供；占位符不会自动展开。
+registry:
+  consul:
+    address: consul.videoweb.svc.cluster.local:8500
+    scheme: http
+    timeout: 5s
+rabbit:
+  host: rabbitmq.videoweb.svc.cluster.local
+  port: "5672"
+  username: videoweb
+  password: CHANGE_ME_RABBITMQ
+  vhost: video_web
+  dial_timeout: 10s
+retry:
+  max_concurrency: 500
+  rpc_timeout: 120s
+trace:
+  endpoint: http://jaeger.videoweb.svc.cluster.local:14268/api/traces

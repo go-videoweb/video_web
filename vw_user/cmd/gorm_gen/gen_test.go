@@ -4,16 +4,39 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/stretchr/testify/require"
-	"gorm.io/gen"
-	"gorm.io/gorm"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/go-kratos/kratos/v2/config"
+	"github.com/go-kratos/kratos/v2/config/file"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gen"
+	"gorm.io/gorm"
+	"vw_user/internal/conf"
 	"vw_user/internal/data"
 	"vw_user/internal/data/dal/model"
 	"vw_user/internal/data/dal/query"
 )
+
+// 只在实际执行生成器测试或基准时加载配置并连接 MySQL。
+func openTestDB(t testing.TB) *gorm.DB {
+	t.Helper()
+	c := config.New(config.WithSource(file.NewSource(filepath.Join("..", "..", "configs", "config.yaml"))))
+	defer c.Close()
+
+	require.NoError(t, c.Load())
+	var bc conf.Bootstrap
+	require.NoError(t, c.Scan(&bc))
+	require.NotNil(t, bc.Data.GetMysql(), "生成器需要 MySQL 配置")
+
+	db := data.NewMySQL(bc.Data)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	return db
+}
 
 func TestGen(t *testing.T) {
 	g := gen.NewGenerator(gen.Config{
@@ -42,7 +65,7 @@ func TestGen(t *testing.T) {
 		FieldWithTypeTag: true,
 	})
 	//设置目标db
-	g.UseDB(data.GetDB())
+	g.UseDB(openTestDB(t))
 
 	// 自定义字段的数据类型
 	// 统一数字类型为int64,兼容protobuf
@@ -67,6 +90,7 @@ func TestGen(t *testing.T) {
 
 // 测试生成的查询代码
 func TestGetAndInsertUser(t *testing.T) {
+	openTestDB(t)
 	require.NotNil(t, query.User)
 	user, err := query.User.Last()
 
@@ -89,7 +113,7 @@ func TestGetAndInsertUser(t *testing.T) {
 
 func TestOptimisticLock(t *testing.T) {
 	t.Parallel()
-	query.SetDefault(data.GetDB())
+	openTestDB(t)
 	require.NotNil(t, query.User)
 
 	var wg sync.WaitGroup
@@ -118,6 +142,7 @@ func TestOptimisticLock(t *testing.T) {
 
 // 测试gen结合乐观锁的平均消耗
 func BenchmarkTimeDiffWithGen(b *testing.B) {
+	openTestDB(b)
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		updateShellsUseGen(1, 100, 0)
@@ -126,9 +151,10 @@ func BenchmarkTimeDiffWithGen(b *testing.B) {
 
 // 测试gen结合乐观锁的平均消耗
 func BenchmarkTimeDiffWithGorm(b *testing.B) {
+	db := openTestDB(b)
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		updateShellsUseCommonGorm(1, 100, 0)
+		updateShellsUseCommonGorm(db, 1, 100, 0)
 	}
 }
 
@@ -169,8 +195,7 @@ func updateShellsUseGen(id int64, value int64, sleep int) (info gen.ResultInfo, 
 }
 
 // 测试gorm乐观锁:使用gorm原生方法
-func updateShellsUseCommonGorm(id int64, value int64, sleep int) (info gen.ResultInfo, err error) {
-	db := data.GetDB()
+func updateShellsUseCommonGorm(db *gorm.DB, id int64, value int64, sleep int) (info gen.ResultInfo, err error) {
 	user := model.User{}
 	res := db.Where(query.User.UserID.Eq(id)).First(&user)
 	if res.Error != nil {

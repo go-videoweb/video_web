@@ -26,7 +26,7 @@ func TestMediaBuildersKeepConcreteType(t *testing.T) {
 	probe := NewFFprobe()
 	metadata := probe.AddInputInfo("input video.mp4").SetLogLevel("quiet").
 		ShowEntries("input video.mp4", "duration", "size").SetOutputFormat("input video.mp4", "csv=p=0")
-	wantMetadata := []string{"-v", "quiet", "-show_entries", "format=duration,size", "-output_format", "csv=p=0", "-i", "input video.mp4"}
+	wantMetadata := []string{"-v", "quiet", "-show_entries", "format=duration,size", "-of", "csv=p=0", "-i", "input video.mp4"}
 	if metadata != probe || !slices.Equal(metadata.buildArguments(), wantMetadata) {
 		t.Fatalf("ffprobe 未返回原实例或参数错误: %v", metadata.buildArguments())
 	}
@@ -41,6 +41,10 @@ func TestMediaCommandHelper(t *testing.T) {
 	case "fail":
 		fmt.Fprint(os.Stderr, "decoder failed")
 		os.Exit(17)
+	case "outputWithDiagnostic":
+		fmt.Fprint(os.Stderr, "decoder warning")
+		fmt.Fprint(os.Stdout, "12.5")
+		os.Exit(0)
 	case "output":
 		fmt.Fprint(os.Stdout, "12.5")
 		os.Exit(0)
@@ -132,5 +136,19 @@ func TestRunCombinedOutputContext(t *testing.T) {
 	output, err = cmd.RunCombinedOutput(ctx)
 	if len(output) != 0 || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("超时后输出=%q，错误=%v", output, err)
+	}
+}
+
+// TestRunOutputSeparatesDiagnostics 验证成功时输出仅含待解析数据，失败时错误携带诊断和退出码。
+func TestRunOutputSeparatesDiagnostics(t *testing.T) {
+	output, err := newMediaTestCommand(t, "outputWithDiagnostic").runOutput(context.Background())
+	if err != nil || string(output) != "12.5" {
+		t.Fatalf("输出=%q，错误=%v", output, err)
+	}
+
+	_, err = newMediaTestCommand(t, "fail").runOutput(context.Background())
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 17 || !strings.Contains(err.Error(), "decoder failed") {
+		t.Fatalf("执行错误或 stderr 丢失: %v", err)
 	}
 }
