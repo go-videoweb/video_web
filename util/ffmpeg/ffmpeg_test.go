@@ -2,6 +2,7 @@ package ffmpeg_test
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
@@ -44,6 +45,23 @@ func TestGetVideoDuration(t *testing.T) {
 	duration, err := ffmpeg.GetVideoDuration(ctx, input)
 	require.NoError(t, err)
 	require.EqualValues(t, 2, duration)
+}
+
+// TestGetVideoDurationReportsInvalidInput 验证无效视频探测失败时会保留 ffprobe 的诊断。
+func TestGetVideoDurationReportsInvalidInput(t *testing.T) {
+	if _, err := exec.LookPath("ffprobe"); err != nil {
+		t.Skipf("需要 ffprobe: %v", err)
+	}
+	input := filepath.Join(t.TempDir(), "invalid.mp4")
+	require.NoError(t, os.WriteFile(input, []byte("not a video"), 0600))
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	duration, err := ffmpeg.GetVideoDuration(ctx, input)
+	var exitErr *exec.ExitError
+	require.ErrorAs(t, err, &exitErr)
+	require.ErrorContains(t, err, "Invalid data found when processing input")
+	require.Zero(t, duration)
 }
 
 // TestMakeDash 验证非 MP4 输入可生成清单和分片，并清理中间文件。

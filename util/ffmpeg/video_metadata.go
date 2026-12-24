@@ -12,10 +12,10 @@ func GetVideoDuration(ctx context.Context, inputFilePath string) (int64, error) 
 
 	outData, err := ffprobeOperator.
 		AddInputInfo(inputFilePath).
-		AddGlobalArgs("-v", "quiet").
+		SetLogLevel("error").
 		ShowEntries(inputFilePath, "duration").
 		SetOutputFormat(inputFilePath, "csv=p=0").
-		RunCombinedOutput(ctx)
+		runOutput(ctx)
 	if err != nil {
 		return 0, err
 	}

@@ -21,5 +21,6 @@ func (f *FFprobe) ShowEntries(inputFilePath string, entries ...string) *FFprobe 
 
 // SetOutputFormat 配置探测结果的序列化格式，如 csv=p=0。
 func (f *FFprobe) SetOutputFormat(inputFilePath string, outputFormat string) *FFprobe {
-	return f.AddInputInfo(inputFilePath, "-output_format", outputFormat)
+	// 兼容处理: Debian Bookworm 的 ffprobe 5.1 支持 -of，但不支持 -output_format。
+	return f.AddInputInfo(inputFilePath, "-of", outputFormat)
 }
