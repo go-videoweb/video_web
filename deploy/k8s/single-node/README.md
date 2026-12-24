@@ -1,6 +1,6 @@
 # 单实例部署环境（local-path）
 
-这是一套独立的 Kubernetes/k3s 清单，每项服务保持单实例，所有显式磁盘卷使用集群已有 `local-path` StorageClass 的独立 PVC，不再使用 `emptyDir`，也不创建 StorageClass、静态 PV 或直接挂载 hostPath。父目录的原 Redis 三主三从及 Longhorn 清单保留，镜像由各服务目录的独立 Dockerfile 构建。
+这是一套独立的 Kubernetes/k3s 清单，每项服务保持单实例。数据与媒体使用集群已有 `local-path` StorageClass 的独立 PVC。前端和入口 Nginx 使用 `emptyDir` 存放运行时临时文件。父目录保留原 Redis 三主三从及 Longhorn 方案，业务镜像由各服务目录的独立 Dockerfile 构建。
 
 **父目录多节点方案保留 `infrastructure` 与 `videoweb` 分层；本单节点方案将项目基础设施和业务工作负载统一放在 `videoweb`。两套方案资源名称相同，是替代方案，不能同时应用。** 不要递归 apply 父目录；预览和部署时明确选择本目录。
 
@@ -8,7 +8,7 @@
 
 ## 文件命名
 
-本目录的资源清单与 `config/` 配置示例统一使用两位数字前缀：`00` 为命名空间，`01` 为凭据示例，`02` 为网络策略，`10` 至 `19` 为基础设施，`20` 至 `23` 为业务服务，`90` 至 `91` 为可选 MongoDB。业务配置示例使用与服务相同的编号，例如 `20-vw-user.yaml` 对应 `config/20-vw_user.example.yaml`。
+本目录的资源清单与 `config/` 配置示例统一使用两位数字前缀。`00` 是命名空间，`01` 是凭据示例，`02` 是内部网络策略，`03` 是镜像仓库凭据示例，`10` 至 `19` 是基础设施，`20` 至 `24` 是业务与前端，`25` 和 `26` 是 Nginx 入口及其网络策略，`90` 至 `91` 是可选 MongoDB。业务配置示例使用与服务相同的编号，例如 `20-vw-user.yaml` 对应 `config/20-vw_user.example.yaml`。
 
 `kustomization.yaml` 保留 Kustomize 识别的约定名称。编号用于文件列表排序，不建立 Kubernetes 就绪依赖；首次启动仍按下文分阶段操作，不能按数字顺序一次性应用全部 YAML。`01-secrets.example.yaml` 和 `config/` 示例不在聚合清单中；真实的 `local/` 文件名、Secret 名称、资源名称及命名空间不因重命名而改变。父目录原多节点方案不参与本轮文件重命名。
 
@@ -27,6 +27,8 @@
 | `18-kibana.yaml`、`19-kibana-auth-init.yaml` | 1 | videoweb，ES 管理界面及后台账号初始化 Job |
 | `20-vw-user.yaml`、`21-vw-video.yaml`、`22-vw-gateway.yaml` | 各 1 | videoweb，业务服务 |
 | `23-async-service.yaml` | 1 | videoweb，注销重试消费者，无 HTTP/gRPC 监听端口 |
+| `24-vw-frontend.yaml` | 1 | videoweb，前端和同域 API 转发 |
+| `25-nginx.yaml`、`26-nginx-network-policy.yaml` | 1 | videoweb，统一 HTTP/HTTPS 入口及端口放行规则 |
 | `00-namespace.yaml`、`02-network-policy.yaml` | 不适用 | 命名空间和项目 Pod 入站策略 |
 
 ## 命名空间迁移边界
@@ -51,9 +53,7 @@ Kubernetes 不能原地修改 namespaced resource 的命名空间。应用更新
 
 公网入口可采用“浏览器 -> Gateway -> 前端 Service -> 前端 Nginx `/api/` -> `vw-gateway`”的同域路径。`24-vw-frontend.yaml` 的前端 Pod 带有 `app.kubernetes.io/part-of: videoweb`，可按现有 NetworkPolicy 访问网关的 HTTP 8001。接入公网入口时，按控制器数据平面 Pod 所在命名空间及标签放行前端 HTTP 端口，跨命名空间引用后端时按需配置 `ReferenceGrant`。
 
-`02-network-policy.yaml` 同时包含 `videoweb-frontend-from-nginx`，允许 `infrastructure/nginx` 的 Pod 访问前端 Pod 的 TCP `8080`。共享 Nginx 的上游使用 `vw-frontend.videoweb.svc.cluster.local:80`。
-
-控制器类型、入口地址、域名与证书确定后再添加入口资源。
+根 `kustomization.yaml` 管理 `25-nginx.yaml` 和 `26-nginx-network-policy.yaml`，并从 `nginx/nginx.conf` 生成入口配置。只有 `videoweb-nginx` 提供 NodePort，默认通过 HTTP `30081` 访问前端及同域 API。证书就绪后可切换到 HTTPS 覆盖清单，按域名访问前端、Kibana 和 Consul。部署及切换步骤见 [Nginx 入口说明](docs/NGINX-ACCESS.md)。
 
 Redis **不是 standalone 协议**：现有 Go 应用使用 `redis.ClusterClient`，因此保留 `--cluster-enabled yes`，仅启动 redis-0，并由 `redis-single-init` 将 0 到 16383 全部槽分配给它。没有其他 Redis 成员、没有主从复制、没有自动故障转移；不是将原六节点集群直接缩容到一节点，也不自动迁移旧槽和数据。初始化只接受单成员的全空槽或完整槽状态，发现旧多成员/部分槽状态即报错，不执行 reset。
 
@@ -293,7 +293,7 @@ kubectl -n videoweb rollout status deployment/async-service --timeout=600s
 kubectl -n videoweb port-forward service/vw-gateway 8001:8001
 ```
 
-应用固定 Consul ID，保持单副本 Recreate；DTM 通过 discovery:///dtm 发现，CONSUL_HTTP_ADDR 指向 `videoweb` 中的 Consul。项目基础设施与业务 Pod 由同一 NetworkPolicy 按项目标签控制入站；所有 Service 为 ClusterIP，默认不对外暴露管理界面。TCP Ready 不等于业务成功，需要另行联调注册登录、上传、播放和 Saga。
+应用固定 Consul ID，保持单副本 Recreate；DTM 通过 discovery:///dtm 发现，CONSUL_HTTP_ADDR 指向 `videoweb` 中的 Consul。项目基础设施与业务 Pod 由 NetworkPolicy 按项目标签控制入站。基础设施和业务 Service 使用 ClusterIP，外部流量通过 Nginx NodePort 进入。TCP Ready 不等于业务成功，需要另行联调注册登录、上传、播放和 Saga。
 
 ## 前端部署
 
@@ -306,6 +306,8 @@ kubectl -n videoweb port-forward service/vw-frontend 8080:80
 ```
 
 通过 `http://localhost:8080` 访问前端。`/healthz` 检查 Nginx，业务 API 需通过前端页面单独验证。
+
+分阶段部署完应用后，可通过根 Kustomization 的标签选择器只应用 Nginx 入口资源，具体命令与前置配置见 [Nginx 入口说明](docs/NGINX-ACCESS.md)。
 
 ## 可选 MongoDB
 

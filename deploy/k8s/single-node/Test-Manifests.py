@@ -71,6 +71,16 @@ STORAGE_VOLUMES = {
     "async-service": {"tmp": "async-service-tmp"},
 }
 
+NGINX_LABELS = {
+    "app.kubernetes.io/name": "videoweb-nginx",
+    "app.kubernetes.io/component": "edge-proxy",
+}
+NGINX_BACKENDS = {
+    "frontend": ("app", "vw-frontend", 8080),
+    "kibana": ("app.kubernetes.io/name", "kibana", 5601),
+    "consul": ("app.kubernetes.io/name", "consul", 8500),
+}
+
 
 def validate_local_storage(document):
     """校验 local-path/RWO 卷、稳定引用与单副本，不读取磁盘或调用集群。"""
@@ -96,9 +106,9 @@ def validate_local_storage(document):
     pod = spec["template"]["spec"]
     volumes = {volume["name"]: volume for volume in pod.get("volumes", [])}
     for volume in volumes.values():
-        if name == "vw-frontend" and volume == {"name": "temp", "emptyDir": {}}:
+        if name in ("vw-frontend", "videoweb-nginx") and volume == {"name": "temp", "emptyDir": {}}:
             # Nginx 以只读根文件系统运行，启动配置和缓冲文件写入临时目录。
-            require({"name": "temp", "mountPath": "/tmp"} in pod["containers"][0]["volumeMounts"], "Frontend writable /tmp")
+            require({"name": "temp", "mountPath": "/tmp"} in pod["containers"][0]["volumeMounts"], f"Nginx writable /tmp: {name}")
             continue
         sources = set(volume) - {"name"}
         require(len(sources) == 1 and sources <= {"persistentVolumeClaim", "secret", "configMap"}, f"Non-PVC storage source: {name}/{volume['name']}")
@@ -162,6 +172,13 @@ def validate_worker_placement(document):
     require(pod.get("affinity") == expected, f"Preferred worker placement: {name}")
 
 
+def openapi_type(schema):
+    """识别 Kubernetes OpenAPI v2 用 format 标记的整数或字符串字段。"""
+    if schema.get("format") == "int-or-string" and schema.get("type") == "string":
+        schema["type"] = ["integer", "string"]
+    return schema
+
+
 def main():
     """检查引用、调度、local-path 卷、配置契约和可选 shell 语法，输出检查数量。"""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -172,19 +189,27 @@ def main():
     customization = load_documents(ROOT / "kustomization.yaml")[0]
     files = [ROOT / item for item in customization["resources"]]
     documents = [doc for path in files for doc in load_documents(path)]
+    rendered = list(yaml.load_all(run_check([args.kubectl, "kustomize", str(ROOT)]), Loader=UniqueKeyLoader))
     # 生成的 ConfigMap 同样参与资源身份、命名空间和挂载引用检查。
     for generator in customization.get("configMapGenerator", []):
-        documents.append({
-            "kind": "ConfigMap",
-            "metadata": {"name": generator["name"], "namespace": generator["namespace"]},
-            "data": {
-                Path(file).name: (ROOT / file).read_text(encoding="utf-8")
-                for file in generator["files"]
-            },
-        })
+        name = generator["name"]
+        pattern = re.escape(name)
+        if not generator.get("options", {}).get("disableNameSuffixHash"):
+            pattern += r"-[a-z0-9]{10}"
+        matches = [
+            doc for doc in rendered
+            if doc["kind"] == "ConfigMap" and doc["metadata"].get("namespace") == generator["namespace"]
+            and re.fullmatch(pattern, doc["metadata"]["name"])
+        ]
+        require(len(matches) == 1, f"Generated ConfigMap: {name}")
+        expected = {
+            Path(file).name: (ROOT / file).read_text(encoding="utf-8")
+            for file in generator["files"]
+        }
+        require(matches[0]["data"] == expected, f"Generated ConfigMap content: {name}")
+        documents.append(matches[0])
     identities = [(doc["kind"], doc["metadata"].get("namespace"), doc["metadata"]["name"]) for doc in documents]
     require(len(identities) == len(set(identities)), "Duplicate resource identity")
-    rendered = list(yaml.load_all(run_check([args.kubectl, "kustomize", str(ROOT)]), Loader=UniqueKeyLoader))
     require(set(identities) == {(doc["kind"], doc["metadata"].get("namespace"), doc["metadata"]["name"]) for doc in rendered}, "Kustomize namespace/resource mismatch")
     # 生成结果必须包含完整的初始化文件，并按脚本约定分到两个挂载目录。
     for name, init_files in {
@@ -210,14 +235,18 @@ def main():
                 require(doc["metadata"].get("namespace") == "videoweb", f"Project namespace: {path.name}/{doc['metadata']['name']}")
             if doc["kind"] in ("Deployment", "StatefulSet", "Job"):
                 labels = doc["spec"]["template"].get("metadata", {}).get("labels", {})
-                require(labels.get("app.kubernetes.io/part-of") == "videoweb", f"NetworkPolicy project label: {path.name}/{doc['metadata']['name']}")
+                name = doc["metadata"]["name"]
+                if name == "videoweb-nginx":
+                    require(labels == NGINX_LABELS, "Nginx must match only its dedicated project policies")
+                else:
+                    require(labels.get("app.kubernetes.io/part-of") == "videoweb", f"NetworkPolicy project label: {path.name}/{name}")
     # 可选 MongoDB 的数据/keyfile PVC 与默认资源一并验证；不让默认部署依赖 MongoDB。
     optional = load_documents(ROOT / "90-mongodb.yaml") + load_documents(ROOT / "91-mongodb-init.yaml")
     validate_storage_references(documents + optional)
     if args.schema:
         from jsonschema import Draft4Validator
 
-        schema = json.loads(args.schema.read_text(encoding="utf-8-sig"))
+        schema = json.loads(args.schema.read_text(encoding="utf-8-sig"), object_hook=openapi_type)
         definitions = schema["definitions"]
         kinds = {
             (gvk["group"], gvk["version"], gvk["kind"]): key
@@ -237,47 +266,81 @@ def main():
         secret_name = f"{name.replace('_', '-')}-config"
         require(secrets.get(secret_name) == {"config.yaml"}, f"Application config Secret keys: {secret_name}")
     config_maps = {doc["metadata"]["name"] for doc in documents if doc["kind"] == "ConfigMap"}
-    workloads = [doc for doc in documents if doc["kind"] in ("Deployment", "StatefulSet", "Job")]
+    # 已有集群可用同一 Kustomization 的标签选择器只应用入口资源。
+    nginx_resources = [
+        (doc["kind"], doc["metadata"]["name"])
+        for doc in rendered
+        if doc["metadata"].get("labels", {}).get("app.kubernetes.io/name") == "videoweb-nginx"
+    ]
+    nginx_config, = [name for kind, name in nginx_resources if kind == "ConfigMap"]
+    require(re.fullmatch(r"videoweb-nginx-config-[a-z0-9]{10}", nginx_config) is not None, "Versioned Nginx configuration")
+    expected_nginx_resources = {
+        ("Deployment", "videoweb-nginx"),
+        ("Service", "videoweb-nginx"),
+        ("ConfigMap", nginx_config),
+        ("NetworkPolicy", "videoweb-nginx-https"),
+    }
+    expected_nginx_resources.update(("NetworkPolicy", f"videoweb-{key}-from-nginx") for key in NGINX_BACKENDS)
+    require(set(nginx_resources) == expected_nginx_resources, "Nginx resources selected by label")
+    workloads = [doc for doc in rendered if doc["kind"] in ("Deployment", "StatefulSet", "Job")]
     scripts = []
     require(all(doc["metadata"]["namespace"] == "videoweb" for doc in secret_documents), "Secret example namespace")
-    for doc in documents:
+    exposed_services = set()
+    for doc in rendered:
         name = doc["metadata"]["name"]
         if doc["kind"] != "Namespace":
             require(doc["metadata"].get("namespace") == "videoweb", f"Namespace: {name}")
         if doc["kind"] == "ConfigMap":
             scripts.extend(value for key, value in doc["data"].items() if key.endswith(".sh"))
         if doc["kind"] == "Service":
-            require(doc["spec"].get("type", "ClusterIP") == "ClusterIP", f"Unexpected public service: {name}")
+            spec = doc["spec"]
+            require(not spec.get("externalIPs"), f"Unexpected external IPs: {name}")
+            if name == "videoweb-nginx":
+                require(spec["type"] == "NodePort" and spec.get("externalTrafficPolicy") == "Cluster", "Nginx HTTP NodePort must support cross-node forwarding")
+                require(len(spec["ports"]) == 1, "Nginx must expose exactly one port")
+                port = spec["ports"][0]
+                require(port["port"] == 80 and port["targetPort"] == "http" and port.get("protocol", "TCP") == "TCP" and port.get("nodePort") == 30081, "Nginx HTTP port")
+                exposed_services.add(name)
+            else:
+                require(spec.get("type", "ClusterIP") == "ClusterIP", f"Unexpected public service: {name}")
+                require(all("nodePort" not in port for port in spec["ports"]), f"Unexpected NodePort: {name}")
             matches = [w for w in workloads if w["metadata"]["namespace"] == doc["metadata"]["namespace"] and all(w["spec"]["template"]["metadata"]["labels"].get(k) == v for k, v in doc["spec"]["selector"].items())]
             require(matches, f"Service has no workload: {name}")
             ports = {p["name"] for w in matches for c in w["spec"]["template"]["spec"]["containers"] for p in c.get("ports", [])}
             require(all(p["targetPort"] in ports for p in doc["spec"]["ports"]), f"Service target port: {name}")
         if doc["kind"] == "NetworkPolicy":
             require(doc["metadata"]["namespace"] == "videoweb", f"Network policy namespace: {name}")
-            if name == "videoweb-frontend-from-nginx":
+            if name == "videoweb-nginx-https":
                 require(doc["spec"] == {
-                    "podSelector": {
-                        "matchLabels": {"app.kubernetes.io/part-of": "videoweb"},
-                        "matchExpressions": [{"key": "app", "operator": "In", "values": ["vw-frontend"]}],
-                    },
+                    "podSelector": {"matchLabels": NGINX_LABELS},
+                    "policyTypes": ["Ingress"],
+                    "ingress": [{"ports": [{"protocol": "TCP", "port": 8080}]}],
+                }, "Default Nginx ingress must expose only HTTP")
+                continue
+            if name.endswith("-from-nginx"):
+                key = name.removeprefix("videoweb-").removesuffix("-from-nginx")
+                require(key in NGINX_BACKENDS, f"Unexpected Nginx backend policy: {name}")
+                label, backend, port = NGINX_BACKENDS[key]
+                require(doc["spec"] == {
+                    "podSelector": {"matchLabels": {"app.kubernetes.io/part-of": "videoweb", label: backend}},
                     "policyTypes": ["Ingress"],
                     "ingress": [{
-                        "from": [{
-                            "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "infrastructure"}},
-                            "podSelector": {"matchLabels": {"app.kubernetes.io/name": "nginx", "app.kubernetes.io/component": "reverse-proxy"}},
-                        }],
-                        "ports": [{"protocol": "TCP", "port": 8080}],
-                    }],
-                }, "Nginx ingress must be limited to the frontend HTTP port")
+                        "from": [{"podSelector": {"matchLabels": NGINX_LABELS}}],
+                        "ports": [{"protocol": "TCP", "port": port}],
+                    }] if key == "frontend" else [],
+                }, f"Nginx policy must allow only its backend port: {name}")
                 continue
             require(doc["spec"]["podSelector"] == {"matchLabels": {"app.kubernetes.io/part-of": "videoweb"}}, f"Network policy affects unrelated pods: {name}")
             peers = [peer for rule in doc["spec"]["ingress"] for peer in rule["from"]]
             require(any("namespaceSelector" not in peer and peer.get("podSelector") == {"matchLabels": {"app.kubernetes.io/part-of": "videoweb"}} for peer in peers), f"Missing same-namespace project access: {name}")
             require(all("namespaceSelector" not in peer for peer in peers), f"Unexpected cross-namespace access: {name}")
+    require(exposed_services == {"videoweb-nginx"}, "Expected Nginx as the only external service")
     for doc in workloads:
         name = doc["metadata"]["name"]
         spec = doc["spec"]
         pod = spec["template"]["spec"]
+        if name == "videoweb-nginx":
+            require(any(volume.get("configMap", {}).get("name") == nginx_config for volume in pod.get("volumes", [])), "Nginx must mount the generated configuration")
         require(pod.get("automountServiceAccountToken") is False, f"Unnecessary API token: {name}")
         require(not pod.get("hostNetwork") and not pod.get("hostPID"), f"Host namespace: {name}")
         if name in ("vw-user", "vw-video", "vw-gateway"):
@@ -297,6 +360,7 @@ def main():
             if "configMap" in volume:
                 require(volume["configMap"]["name"] in config_maps, f"ConfigMap volume: {name}")
         for container in pod["containers"] + pod.get("initContainers", []):
+            require(all(not port.get("hostPort") for port in container.get("ports", [])), f"Unexpected host port: {name}")
             require(":" in container["image"] and not container["image"].endswith(":latest"), f"Image tag: {name}")
             require(all(part in container["resources"] for part in ("requests", "limits")), f"Resource budget: {name}")
             require(not container.get("securityContext", {}).get("privileged"), f"Privileged container: {name}")

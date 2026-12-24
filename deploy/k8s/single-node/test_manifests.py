@@ -2,6 +2,7 @@
 
 import copy
 import importlib.util
+import re
 import unittest
 from pathlib import Path
 
@@ -241,6 +242,36 @@ class LocalPathStorageTests(unittest.TestCase):
                 next(v for v in pod["volumes"] if v["name"] == "data")["persistentVolumeClaim"]["claimName"],
                 claim,
             )
+
+    def test_default_http_only_exposes_frontend(self):
+        """临时明文入口只有一个外部端口，且不代理或获准访问管理后端。"""
+        output = CHECKS.run_check(["kubectl", "kustomize", str(ROOT)])
+        resources = {
+            (doc["kind"], doc["metadata"]["name"]): doc
+            for doc in CHECKS.yaml.load_all(output, Loader=CHECKS.UniqueKeyLoader)
+        }
+        public_services = [
+            name for (kind, name), doc in resources.items()
+            if kind == "Service" and (
+                doc["spec"].get("type", "ClusterIP") != "ClusterIP" or doc["spec"].get("externalIPs")
+            )
+        ]
+        self.assertEqual(public_services, ["videoweb-nginx"])
+
+        service = resources[("Service", "videoweb-nginx")]["spec"]
+        self.assertEqual(service["externalTrafficPolicy"], "Cluster")
+        self.assertEqual(service["ports"], [{"name": "http", "port": 80, "targetPort": "http", "nodePort": 30081}])
+        pod = resources[("Deployment", "videoweb-nginx")]["spec"]["template"]["spec"]
+        self.assertFalse(any("secret" in volume for volume in pod["volumes"]))
+        config_name = next(volume["configMap"]["name"] for volume in pod["volumes"] if "configMap" in volume)
+        config = resources[("ConfigMap", config_name)]["data"]["nginx.conf"]
+        self.assertEqual(
+            re.findall(r"(?m)^\s*proxy_pass\s+([^;]+);", config),
+            ["http://vw-frontend.videoweb.svc.cluster.local:80"],
+        )
+        for service_name in ("kibana", "consul"):
+            policy = resources[("NetworkPolicy", f"videoweb-{service_name}-from-nginx")]
+            self.assertEqual(policy["spec"]["ingress"], [])
 
     def test_mysql_bootstrap_matches_application_database(self):
         """初始化与两个服务共用 videoweb，并单独保留 DTM 屏障库授权。"""

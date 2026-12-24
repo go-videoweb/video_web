@@ -18,6 +18,8 @@ resources:
   - "22-vw-gateway.yaml"
   - "23-async-service.yaml"
   - "24-vw-frontend.yaml"
+  - "25-nginx.yaml"
+  - "26-nginx-network-policy.yaml"
 configMapGenerator:
   - name: mysql-bootstrap
     namespace: videoweb
@@ -36,3 +38,11 @@ configMapGenerator:
     options:
       # SQL 只包含建表定义，挂载到 /bootstrap，由脚本指定目标数据库。
       disableNameSuffixHash: true
+  - name: videoweb-nginx-config
+    namespace: videoweb
+    # 保留内容哈希，配置变更会更新 Nginx 的 Pod 模板。
+    files:
+      - nginx/nginx.conf
+    options:
+      labels:
+        app.kubernetes.io/name: videoweb-nginx

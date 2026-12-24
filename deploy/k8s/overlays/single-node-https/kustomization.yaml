@@ -1,0 +1,107 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../single-node
+configMapGenerator:
+  - name: videoweb-nginx-config
+    namespace: videoweb
+    behavior: replace
+    files: [nginx.conf]
+    options:
+      labels:
+        app.kubernetes.io/name: videoweb-nginx
+patches:
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: videoweb-nginx
+        namespace: videoweb
+      spec:
+        template:
+          spec:
+            containers:
+              - name: nginx
+                ports:
+                  - $patch: replace
+                  - name: https
+                    containerPort: 8443
+                readinessProbe:
+                  tcpSocket:
+                    port: https
+                volumeMounts:
+                  - name: tls
+                    mountPath: /etc/nginx/videoweb-tls
+                    readOnly: true
+                  - name: consul-auth
+                    mountPath: /etc/nginx/videoweb-auth
+                    readOnly: true
+            volumes:
+              - name: tls
+                secret:
+                  secretName: videoweb-nginx-tls
+                  defaultMode: 288 # 0440
+                  items:
+                    - {key: tls.crt, path: tls.crt}
+                    - {key: tls.key, path: tls.key}
+              - name: consul-auth
+                secret:
+                  secretName: videoweb-nginx-consul-auth
+                  defaultMode: 288
+                  items:
+                    - {key: consul.htpasswd, path: consul.htpasswd}
+  - patch: |-
+      apiVersion: v1
+      kind: Service
+      metadata:
+        name: videoweb-nginx
+        namespace: videoweb
+      spec:
+        # 管理端白名单需要保留客户端源地址。
+        externalTrafficPolicy: Local
+        ports:
+          - $patch: replace
+          - name: https
+            port: 443
+            targetPort: https
+            nodePort: 30443
+  - target:
+      kind: NetworkPolicy
+      name: videoweb-nginx-https
+      namespace: videoweb
+    patch: |-
+      - op: replace
+        path: /spec/ingress/0/ports/0/port
+        value: 8443
+  - target:
+      kind: NetworkPolicy
+      name: videoweb-kibana-from-nginx
+      namespace: videoweb
+    patch: |-
+      - op: replace
+        path: /spec/ingress
+        value:
+          - from:
+              - podSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: videoweb-nginx
+                    app.kubernetes.io/component: edge-proxy
+            ports:
+              - protocol: TCP
+                port: 5601
+  - target:
+      kind: NetworkPolicy
+      name: videoweb-consul-from-nginx
+      namespace: videoweb
+    patch: |-
+      - op: replace
+        path: /spec/ingress
+        value:
+          - from:
+              - podSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: videoweb-nginx
+                    app.kubernetes.io/component: edge-proxy
+            ports:
+              - protocol: TCP
+                port: 8500
