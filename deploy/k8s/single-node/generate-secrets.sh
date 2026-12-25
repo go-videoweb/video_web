@@ -20,9 +20,11 @@ skip_smtp=false
 stage_dir=''
 lock_dir=''
 
-# 中间件 Secret 中可由操作者覆盖；缺省时随机生成的字段，格式为 Secret名/字段名。
+# 中间件 Secret 中可由操作者覆盖的字段，格式为 Secret名/字段名。
 auth_fields=(
-    mysql-auth/root-password mysql-auth/app-password
+    nacos-auth/identity-key nacos-auth/identity-value nacos-auth/token
+    nacos-auth/username nacos-auth/password
+    mysql-auth/root-password mysql-auth/app-password mysql-auth/dtm-password
     redis-auth/password
     rabbitmq-auth/password rabbitmq-auth/erlang-cookie
     elasticsearch-auth/elastic-password elasticsearch-auth/kibana-password
@@ -30,7 +32,7 @@ auth_fields=(
 )
 # 本脚本支持的 Secret。实际生成顺序由模板决定。
 secrets=(
-    mysql-auth redis-auth rabbitmq-auth elasticsearch-auth elasticsearch-tls
+    nacos-auth mysql-auth redis-auth rabbitmq-auth elasticsearch-auth elasticsearch-tls
     vw-user-config vw-video-config vw-gateway-config async-service-config
 )
 # 由邮件服务提供方分配的 SMTP 主机、登录账号和密码，没有默认值。
@@ -53,10 +55,10 @@ declare -A templates=(
 )
 # 按业务 Secret 记录字段绑定。每行依次是 config.yaml 字段路径、模板占位符和凭据来源。
 declare -A bindings=(
-    [vw-user-config]=$'data.mysql.password CHANGE_ME_MYSQL_APP mysql-auth/app-password\ndata.redis_cluster.password CHANGE_ME_REDIS redis-auth/password\ndata.rabbit.password CHANGE_ME_RABBITMQ rabbitmq-auth/password'
-    [vw-video-config]=$'data.mysql.password CHANGE_ME_MYSQL_APP mysql-auth/app-password\ndata.redis_cluster.password CHANGE_ME_REDIS redis-auth/password'
-    [vw-gateway-config]=$'data.redis_cluster.password CHANGE_ME_REDIS redis-auth/password\njwt.secret CHANGE_ME_JWT_SECRET vw-gateway-config/jwt.secret\nemail.smtp_host CHANGE_ME_SMTP_HOST vw-gateway-config/email.smtp_host\nemail.smtp_username CHANGE_ME_SMTP_USER vw-gateway-config/email.smtp_username\nemail.smtp_password CHANGE_ME_SMTP_PASSWORD vw-gateway-config/email.smtp_password\nemail.smtp_servername CHANGE_ME_SMTP_HOST vw-gateway-config/email.smtp_servername'
-    [async-service-config]='rabbit.password CHANGE_ME_RABBITMQ rabbitmq-auth/password'
+    [vw-user-config]=$'registry.nacos.username CHANGE_ME_NACOS_USERNAME nacos-auth/username\nregistry.nacos.password CHANGE_ME_NACOS_PASSWORD nacos-auth/password\ndata.mysql.password CHANGE_ME_MYSQL_APP mysql-auth/app-password\ndata.redis_cluster.password CHANGE_ME_REDIS redis-auth/password\ndata.rabbit.password CHANGE_ME_RABBITMQ rabbitmq-auth/password'
+    [vw-video-config]=$'registry.nacos.username CHANGE_ME_NACOS_USERNAME nacos-auth/username\nregistry.nacos.password CHANGE_ME_NACOS_PASSWORD nacos-auth/password\ndata.mysql.password CHANGE_ME_MYSQL_APP mysql-auth/app-password\ndata.redis_cluster.password CHANGE_ME_REDIS redis-auth/password'
+    [vw-gateway-config]=$'registry.nacos.username CHANGE_ME_NACOS_USERNAME nacos-auth/username\nregistry.nacos.password CHANGE_ME_NACOS_PASSWORD nacos-auth/password\ndata.redis_cluster.password CHANGE_ME_REDIS redis-auth/password\njwt.secret CHANGE_ME_JWT_SECRET vw-gateway-config/jwt.secret\nemail.smtp_host CHANGE_ME_SMTP_HOST vw-gateway-config/email.smtp_host\nemail.smtp_username CHANGE_ME_SMTP_USER vw-gateway-config/email.smtp_username\nemail.smtp_password CHANGE_ME_SMTP_PASSWORD vw-gateway-config/email.smtp_password\nemail.smtp_servername CHANGE_ME_SMTP_HOST vw-gateway-config/email.smtp_servername'
+    [async-service-config]=$'registry.nacos.username CHANGE_ME_NACOS_USERNAME nacos-auth/username\nregistry.nacos.password CHANGE_ME_NACOS_PASSWORD nacos-auth/password\nrabbit.password CHANGE_ME_RABBITMQ rabbitmq-auth/password'
 )
 # skippable、settable 分别保存可接受的 Secret 名和字段名，用于检查参数拼写。
 declare -A skippable=() settable=()
@@ -85,7 +87,7 @@ show_help() {
     printf '%s\n' \
         '用法：bash generate-secrets.sh [--dry-run] [--input-file FILE] [--config-dir DIR]' \
         '                            [--skip SECRET] [--skip-smtp] [--set SECRET/KEY=VALUE] [--output-dir DIR]' \
-        '默认生成九份 Secret。生成网关配置时须提供 SMTP 参数，也可以用 --skip-smtp 保留待填写的邮件配置。' \
+        '默认生成十份 Secret。生成网关配置时须提供 SMTP 参数，也可以用 --skip-smtp 保留待填写的邮件配置。' \
         '--input-file 默认使用脚本目录的 01-secrets.example.yaml，可指定同格式的占位模板。MongoDB 示例不参与生成。' \
         '--config-dir 默认使用脚本同级的 config/。指定其他目录时，服务模板文件名保持一致。' \
         '可重复使用 --skip 和 --set。跳过中间件后，仍依赖它的应用配置需要显式提供已有密码。' \
@@ -130,7 +132,7 @@ parse_args() {
                    $value != CHANGE_ME_* ]] || fail "$key 需要有效的单行值"
                 # 通用格式通过后，再检查 MySQL 初始化脚本和 Kibana 各自的字段约束。
                 case $key in
-                    mysql-auth/app-password)
+                    mysql-auth/app-password|mysql-auth/dtm-password)
                         [[ $value =~ ^[a-zA-Z0-9_-]+$ ]] || fail "$key 只允许字母、数字、下划线和连字符"
                         ;;
                     elasticsearch-auth/kibana-encryption-key)
@@ -384,7 +386,11 @@ show_preview() {
             for key in "${auth_fields[@]}"; do
                 [[ ${key%%/*} == "$secret" ]] || continue
                 action='随机生成'
-                if [[ ${supplied[$key]+set} ]]; then action='使用指定值'; fi
+                if [[ ${supplied[$key]+set} ]]; then
+                    action='使用指定值'
+                elif [[ $key == nacos-auth/username ]]; then
+                    action='默认值 videoweb'
+                fi
                 printf '  %s/stringData.%s：%s\n' "$secret" "${key#*/}" "$action"
             done
         fi
@@ -396,8 +402,19 @@ resolve_values() {
     for key in "${!supplied[@]}"; do values[$key]=${supplied[$key]}; done
     for key in "${auth_fields[@]}" vw-gateway-config/jwt.secret; do
         if [[ ${needed[$key]+set} && ! ${values[$key]+set} ]]; then
-            values[$key]=$(openssl rand -hex 32)
-            [[ ${values[$key]} =~ ^[0-9a-f]{64}$ ]] || fail "随机值生成失败：$key"
+            case $key in
+                nacos-auth/token)
+                    values[$key]=$(openssl rand -base64 32) || fail "随机值生成失败：$key"
+                    ;;
+                nacos-auth/username)
+                    values[$key]=videoweb
+                    continue
+                    ;;
+                *)
+                    values[$key]=$(openssl rand -hex 32)
+                    ;;
+            esac
+            [[ -n ${values[$key]} ]] || fail "随机值生成失败：$key"
             generated+=("$key")
         fi
     done

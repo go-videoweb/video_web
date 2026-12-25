@@ -1,6 +1,6 @@
 # API 网关（vw_gateway）
 
-VideoWeb 面向前端的 HTTP API 入口，基于 go-kratos，通过 Consul 发现用户和视频服务。网关同时启动 HTTP 与 gRPC server，当前业务 API 注册在 HTTP 层。正式入口为 `cmd/vw_gateway`。
+VideoWeb 面向前端的 HTTP API 入口，基于 go-kratos，通过 Nacos Naming 发现用户和视频服务。网关同时启动 HTTP 与 gRPC server，当前业务 API 注册在 HTTP 层。正式入口为 `cmd/vw_gateway`。
 
 ## 主要职责
 
@@ -29,11 +29,11 @@ VideoWeb 面向前端的 HTTP API 入口，基于 go-kratos，通过 Consul 发�
 
 使用 Go 1.25 或更高版本。四个服务的 Docker 构建镜像统一为 `golang:1.25-bookworm`，各模块的 `go.mod` 已声明 `go 1.25.0`。保留后端仓库的兄弟模块布局，供本地 `replace` 解析公共工具和服务协议。
 
-当前从本地文件加载配置，Consul 用于服务注册和发现；Consul 配置中心读取与热更新尚未实现。真实密码保存在被忽略的本机配置或 Kubernetes Secret 中，YAML 占位符不会自动展开。
+当前从本地文件加载配置，Nacos Naming 用于服务注册和发现。配置中心读取与热更新留在后续批次。真实密码保存在被忽略的本机配置或 Kubernetes Secret 中，YAML 占位符不会自动展开。
 
-依赖 Redis Cluster、Consul、用户与视频服务、DTM 及配置的 Jaeger 追踪端点。邮件验证码需正确的 SMTP 参数。JWT 签发与会话校验使用配置的密钥和 Redis 登录态。
+依赖 Redis Cluster、Nacos、用户与视频服务、DTM 及配置的 Jaeger 追踪端点。邮件验证码需正确的 SMTP 参数。JWT 签发与会话校验使用配置的密钥和 Redis 登录态。
 
-配置 `registry.consul`、下游 `service`、JWT、SMTP 和嵌套的 `dtm.dtm_config`，DTM 目标为 `discovery:///dtm`。另设置 `CONSUL_HTTP_ADDR` 为实际 Consul HTTP 地址（如 `http://127.0.0.1:8500`），供公共 Saga resolver 使用；该路径不读取 `registry.consul`。
+配置 `registry.nacos`、下游 `service`、JWT 和 SMTP。Saga 配置位于 `dtm.dtm_config`。`target` 是网关可访问的 DTM gRPC 地址，`user_endpoint` 和 `video_endpoint` 是 DTM 可访问的业务 gRPC 地址，均填写 `host:port`。Kubernetes 示例使用对应的 Service DNS。
 
 最新单节点配置见 [22-vw_gateway.example.yaml](../deploy/k8s/single-node/config/22-vw_gateway.example.yaml)，示例端口为 HTTP `8001`、gRPC `9000`，实际监听由 `server` 配置决定。普通本机网络不支持 Kubernetes Service DNS，需填写实际可达地址。
 

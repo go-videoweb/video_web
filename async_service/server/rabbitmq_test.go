@@ -4,9 +4,6 @@ import (
 	"context"
 	"io"
 	"net"
-	"net/http"
-	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -17,15 +14,12 @@ import (
 	amqp "github.com/Azure/go-amqp"
 
 	"github.com/go-kratos/kratos/v2/log"
+	"github.com/go-kratos/kratos/v2/registry"
 	"google.golang.org/protobuf/types/known/durationpb"
 )
 
 // TestStopCancelsStartup 验证正常停止能打断较长的 AMQP 握手，不等满启动超时。
 func TestStopCancelsStartup(t *testing.T) {
-	consul := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`"127.0.0.1:8300"`))
-	}))
-	defer consul.Close()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -36,9 +30,8 @@ func TestStopCancelsStartup(t *testing.T) {
 		t.Fatal(err)
 	}
 	d, err := data.NewData(&conf.Bootstrap{
-		Registry: &conf.Registry{Consul: &conf.Registry_Consul{Address: strings.TrimPrefix(consul.URL, "http://"), Scheme: "http"}},
-		Rabbit:   &conf.Rabbit{Host: host, Port: port, Username: "test", Password: "test", Vhost: "video_web", DialTimeout: durationpb.New(30 * time.Second)},
-	})
+		Rabbit: &conf.Rabbit{Host: host, Port: port, Username: "test", Password: "test", Vhost: "video_web", DialTimeout: durationpb.New(30 * time.Second)},
+	}, &readyDiscovery{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,6 +61,14 @@ func TestStopCancelsStartup(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("关闭未打断启动")
 	}
+}
+
+// readyDiscovery 允许启动检查通过，使测试可以等待真实的 AMQP 握手。
+type readyDiscovery struct{ registry.Discovery }
+
+// GetService 返回一个测试用户实例；取消 AMQP 握手后不会尝试访问它。
+func (*readyDiscovery) GetService(_ context.Context, name string) ([]*registry.ServiceInstance, error) {
+	return []*registry.ServiceInstance{{Name: name, Endpoints: []string{"grpc://127.0.0.1:9001"}}}, nil
 }
 
 // TestConfiguredRetryConcurrency 验证正式装配使用同一并发配置，非法上限在启动前被拒绝。

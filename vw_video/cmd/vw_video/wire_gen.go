@@ -9,6 +9,10 @@ package main
 import (
 	"github.com/go-kratos/kratos/v2"
 	"github.com/go-kratos/kratos/v2/log"
+	"util/naming"
+	"vw_user/api/v1/favorites"
+	"vw_user/api/v1/identity"
+	"vw_user/api/v1/userinfo"
 	"vw_video/internal/biz"
 	"vw_video/internal/conf"
 	"vw_video/internal/data"
@@ -23,15 +27,19 @@ import (
 // Injectors from wire.go:
 
 // wireApp init kratos application.
-func wireApp(confServer *conf.Server, confData *conf.Data, registry *conf.Registry, confService *conf.Service, logger log.Logger) (*kratos.App, func(), error) {
+func wireApp(confServer *conf.Server, confData *conf.Data, registry *naming.Registry, confService *conf.Service, logger log.Logger) (*kratos.App, func(), error) {
 	db := data.NewMySQL(confData)
 	clusterClient := data.NewRedisClusterClient(confData)
-	discovery := data.NewDiscovery(registry)
-	userinfoClient := data.NewUserinfoClient(discovery, confService)
-	favoriteClient := data.NewFavoriteClient(discovery, confService)
-	identityClient := data.NewIdentityClient(discovery, confService)
-	dataData, cleanup, err := data.NewData(db, clusterClient, userinfoClient, favoriteClient, identityClient, logger)
+	clientConn, cleanup, err := data.NewUserConnection(registry, confService)
 	if err != nil {
+		return nil, nil, err
+	}
+	userinfoClient := infov1.NewUserinfoClient(clientConn)
+	favoriteClient := favorv1.NewFavoriteClient(clientConn)
+	identityClient := idv1.NewIdentityClient(clientConn)
+	dataData, cleanup2, err := data.NewData(db, clusterClient, userinfoClient, favoriteClient, identityClient, logger)
+	if err != nil {
+		cleanup()
 		return nil, nil, err
 	}
 	videoInfoRepo := data.NewVideoInfoRepo(dataData, logger)
@@ -45,9 +53,9 @@ func wireApp(confServer *conf.Server, confData *conf.Data, registry *conf.Regist
 	videoCommentUsecase := biz.NewVideoCommentUsecase(videoCommentRepo, transaction, logger)
 	videoCommentService := service.NewVideoCommentService(videoCommentUsecase, logger)
 	grpcServer := server.NewGRPCServer(confServer, videoInfoService, interactService, videoCommentService, logger)
-	registrar := data.NewRegistrar(registry)
-	app := newApp(logger, grpcServer, registrar)
+	app := newApp(logger, grpcServer, registry)
 	return app, func() {
+		cleanup2()
 		cleanup()
 	}, nil
 }

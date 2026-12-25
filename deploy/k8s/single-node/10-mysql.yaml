@@ -108,6 +108,12 @@ spec:
                 secretKeyRef:
                   name: "mysql-auth"
                   key: "app-password"
+            # 用于初始化 DTM 专用 MySQL 账号。
+            - name: "MYSQL_DTM_PASSWORD"
+              valueFrom:
+                secretKeyRef:
+                  name: "mysql-auth"
+                  key: "dtm-password"
           volumeMounts:
             -
               name: "bootstrap"
@@ -170,7 +176,7 @@ spec:
             claimName: "mysql-data"
         -
           name: "bootstrap"
-          # mysql-bootstrap 由 Kustomize 或分阶段部署命令从 mysql-init/ 中的三个脚本创建。
+          # mysql-bootstrap 由 Kustomize 或分阶段部署命令从 mysql-init/ 中的初始化脚本创建。
           # 脚本仅在空数据目录初始化时执行。
           configMap:
             name: "mysql-bootstrap"

@@ -5,6 +5,7 @@ import (
 	"github.com/go-kratos/kratos/v2/registry"
 	"os"
 	"util/monitor"
+	"util/naming"
 	"vw_user/internal/conf"
 
 	"github.com/go-kratos/kratos/v2"
@@ -32,7 +33,7 @@ func init() {
 	flag.StringVar(&flagconf, "conf", "../../configs", "config path, eg: -conf config.yaml")
 }
 
-func newApp(logger log.Logger, gs *grpc.Server, consulRegistrar registry.Registrar) *kratos.App {
+func newApp(logger log.Logger, gs *grpc.Server, registrar registry.Registrar) *kratos.App {
 	return kratos.New(
 		kratos.ID(id),
 		kratos.Name(Name),
@@ -42,7 +43,7 @@ func newApp(logger log.Logger, gs *grpc.Server, consulRegistrar registry.Registr
 		kratos.Server(
 			gs,
 		),
-		kratos.Registrar(consulRegistrar),
+		kratos.Registrar(registrar),
 	)
 }
 
@@ -77,7 +78,18 @@ func main() {
 		panic(err)
 	}
 
-	app, cleanup, err := wireApp(bc.Server, bc.Data, bc.Registry, logger)
+	nacos := bc.GetRegistry().GetNacos()
+	namingRegistry, closeNaming, err := naming.New(naming.Config{
+		Address: nacos.GetAddress(), NamespaceID: nacos.GetNamespaceId(),
+		Group: nacos.GetGroup(), Timeout: nacos.GetTimeout().AsDuration(),
+		Username: nacos.GetUsername(), Password: nacos.GetPassword(),
+	})
+	if err != nil {
+		panic(err)
+	}
+	defer closeNaming()
+
+	app, cleanup, err := wireApp(bc.Server, bc.Data, namingRegistry, logger)
 	if err != nil {
 		panic(err)
 	}

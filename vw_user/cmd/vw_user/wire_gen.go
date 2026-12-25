@@ -9,6 +9,7 @@ package main
 import (
 	"github.com/go-kratos/kratos/v2"
 	"github.com/go-kratos/kratos/v2/log"
+	"util/naming"
 	"vw_user/internal/biz"
 	"vw_user/internal/conf"
 	"vw_user/internal/data"
@@ -23,7 +24,7 @@ import (
 // Injectors from wire.go:
 
 // wireApp init kratos application.
-func wireApp(confServer *conf.Server, confData *conf.Data, registry *conf.Registry, logger log.Logger) (*kratos.App, func(), error) {
+func wireApp(confServer *conf.Server, confData *conf.Data, registry *naming.Registry, logger log.Logger) (*kratos.App, func(), error) {
 	db := data.NewMySQL(confData)
 	clusterClient := data.NewRedisClusterClient(confData)
 	dataData, cleanup, err := data.NewData(db, clusterClient, logger)
@@ -63,8 +64,7 @@ func wireApp(confServer *conf.Server, confData *conf.Data, registry *conf.Regist
 	followService := service.NewFollowService(followUsecase, logger)
 	favoritesService := service.NewFavoritesService(favoritesUsecase, logger)
 	grpcServer := server.NewGRPCServer(confServer, userIdentityService, userInfoService, captchaService, fileService, followService, favoritesService, logger)
-	registrar := server.NewRegistrar(registry)
-	app := newApp(logger, grpcServer, registrar)
+	app := newApp(logger, grpcServer, registry)
 	return app, func() {
 		cleanup3()
 		cleanup2()

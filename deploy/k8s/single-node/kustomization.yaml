@@ -6,7 +6,7 @@ resources:
   - "10-mysql.yaml"
   - "11-redis.yaml"
   - "12-redis-init.yaml"
-  - "13-consul.yaml"
+  - "13-nacos.yaml"
   - "14-dtm.yaml"
   - "15-jaeger.yaml"
   - "16-rabbitmq.yaml"
@@ -26,7 +26,7 @@ configMapGenerator:
     files:
       - mysql-init/01-databases.sh
       - mysql-init/02-videoweb.sh
-      - mysql-init/03-dtm-barrier.sh
+      - mysql-init/03-dtm.sh
     options:
       # 分阶段部署和现有 StatefulSet 共用固定名称。
       disableNameSuffixHash: true
@@ -35,6 +35,7 @@ configMapGenerator:
     files:
       - mysql-init/videoweb_init.sql
       - mysql-init/dtm_barrier_init.sql
+      - mysql-init/dtm_init.sql
     options:
       # SQL 只包含建表定义，挂载到 /bootstrap，由脚本指定目标数据库。
       disableNameSuffixHash: true

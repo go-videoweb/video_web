@@ -7,6 +7,7 @@ import (
 	"github.com/go-kratos/kratos/v2/registry"
 	"github.com/go-kratos/kratos/v2/transport/grpc"
 	"github.com/redis/go-redis/v9"
+	"util/naming"
 	"vw_gateway/internal/conf"
 	captv1 "vw_user/api/v1/captcha"
 	favorv1 "vw_user/api/v1/favorites"
@@ -28,8 +29,7 @@ type Data struct {
 	favoritesClient    favorv1.FavoriteClient
 	followClient       followv1.FollowClient
 
-	redis         *redis.ClusterClient
-	dtmServerAddr string
+	redis *redis.ClusterClient
 }
 
 // NewData .
@@ -42,7 +42,6 @@ func NewData(
 	favoritesClient favorv1.FavoriteClient,
 	followClient followv1.FollowClient,
 	redisCluster *redis.ClusterClient,
-	dtm *conf.DTM,
 ) (*Data, func(), error) {
 	cleanup := func() {
 		log.NewHelper(logger).Info("closing the data resources")
@@ -57,7 +56,6 @@ func NewData(
 		favoritesClient:    favoritesClient,
 		followClient:       followClient,
 		redis:              redisCluster,
-		dtmServerAddr:      dtm.DtmConfig.Target,
 	}, cleanup, nil
 }
 
@@ -65,7 +63,7 @@ func NewUserIdentityClient(r registry.Discovery, s *conf.Service) idv1.IdentityC
 	conn, err := grpc.DialInsecure(
 		context.Background(),
 		grpc.WithEndpoint(s.User.Endpoint),
-		grpc.WithDiscovery(r),
+		naming.WithGRPCDiscovery(r),
 		grpc.WithMiddleware(
 			recovery.Recovery(),
 			tracing.Client(),
@@ -81,7 +79,7 @@ func NewUserinfoClient(r registry.Discovery, s *conf.Service) infov1.UserinfoCli
 	conn, err := grpc.DialInsecure(
 		context.Background(),
 		grpc.WithEndpoint(s.User.Endpoint),
-		grpc.WithDiscovery(r),
+		naming.WithGRPCDiscovery(r),
 		grpc.WithMiddleware(
 			recovery.Recovery(),
 			tracing.Client(),
@@ -97,7 +95,7 @@ func NewCaptchaClient(r registry.Discovery, s *conf.Service) captv1.CaptchaClien
 	conn, err := grpc.DialInsecure(
 		context.Background(),
 		grpc.WithEndpoint(s.User.Endpoint),
-		grpc.WithDiscovery(r),
+		naming.WithGRPCDiscovery(r),
 		grpc.WithMiddleware(
 			recovery.Recovery(),
 			tracing.Client(),
@@ -113,7 +111,7 @@ func NewFileClient(r registry.Discovery, s *conf.Service) filev1.FileServiceClie
 	conn, err := grpc.DialInsecure(
 		context.Background(),
 		grpc.WithEndpoint(s.User.Endpoint),
-		grpc.WithDiscovery(r),
+		naming.WithGRPCDiscovery(r),
 		grpc.WithMiddleware(
 			recovery.Recovery(),
 			tracing.Client(),
@@ -129,7 +127,7 @@ func NewFavoritesClient(r registry.Discovery, s *conf.Service) favorv1.FavoriteC
 	conn, err := grpc.DialInsecure(
 		context.Background(),
 		grpc.WithEndpoint(s.User.Endpoint),
-		grpc.WithDiscovery(r),
+		naming.WithGRPCDiscovery(r),
 		grpc.WithMiddleware(
 			recovery.Recovery(),
 			tracing.Client(),
@@ -145,7 +143,7 @@ func NewFollowClient(r registry.Discovery, s *conf.Service) followv1.FollowClien
 	conn, err := grpc.DialInsecure(
 		context.Background(),
 		grpc.WithEndpoint(s.User.Endpoint),
-		grpc.WithDiscovery(r),
+		naming.WithGRPCDiscovery(r),
 		grpc.WithMiddleware(
 			recovery.Recovery(),
 			tracing.Client(),

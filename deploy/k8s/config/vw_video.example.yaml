@@ -31,9 +31,13 @@ data:
     max_open: 30
     conn_timeout: 10s
 registry:
-  consul:
-    address: consul.infrastructure.svc.cluster.local:8500
-    scheme: http
+  nacos:
+    address: nacos.infrastructure.svc.cluster.local:8848
+    namespace_id: public
+    group: VIDEOWEB
+    timeout: 5s
+    username: CHANGE_ME_NACOS_USERNAME
+    password: CHANGE_ME_NACOS_PASSWORD
 trace:
   endpoint: http://jaeger.infrastructure.svc.cluster.local:14268/api/traces
 service:

@@ -2,7 +2,7 @@
 
 Kubernetes/k3s 的独立服务清单见 [k8s/README.md](k8s/README.md)，采用 `infrastructure` 与 `videoweb` 两个命名空间，与下文 Compose 配置分别维护。
 
-这份 Compose 是开发环境示例，只定义 MongoDB、DTM、Jaeger、RabbitMQ、三个 Elasticsearch 节点和 Kibana；不包含 MySQL、Redis、Consul，也没有接通异步消费或视频搜索业务。2026-10-12 已将第五步的 Compose 与根忽略规则恢复到工作树，与本目录的环境示例、bootstrap 文件和校验脚本配套；原 stash 保留，文件尚未提交。验证范围仅为静态配置，没有启动容器或访问数据。
+这份 Compose 是开发环境示例，只定义 MongoDB、DTM、Jaeger、RabbitMQ、三个 Elasticsearch 节点和 Kibana；不包含 MySQL、Redis、Nacos，也没有接通异步消费或视频搜索业务。2026-10-12 已将第五步的 Compose 与根忽略规则恢复到工作树，与本目录的环境示例、bootstrap 文件和校验脚本配套；原 stash 保留，文件尚未提交。验证范围仅为静态配置，没有启动容器或访问数据。
 
 以下命令均从 `video_web_backend/` 执行，需要 Docker Compose v2 或更新版本。
 
@@ -26,15 +26,15 @@ Kubernetes/k3s 的独立服务清单见 [k8s/README.md](k8s/README.md)，采用 
 | 组件 | 当前镜像版本 | 默认宿主机端口 | 用途与外部准备 |
 | --- | --- | --- | --- |
 | MongoDB | `mongo:8.0` | `27017` | 业务文档数据；准备配置、keyfile，并核对 `rs0` 初始化 |
-| DTM | `yedf/dtm:1.19.0` | HTTP `36789`、gRPC `36790` | Saga 协调；需能访问外部 Consul 和已注册的业务 RPC |
+| DTM | `yedf/dtm:1.19.0` | HTTP `36789`、gRPC `36790` | Saga 协调；需能访问用户和视频服务的 gRPC 回调地址 |
 | Jaeger | `jaegertracing/all-in-one:1.67.0` | UI `16686`、collector `14250/14268`、OTLP `4317/4318`、Zipkin `9411` | 开发链路追踪，内存存储 |
 | RabbitMQ | `rabbitmq:4.1.0-management` | AMQP `5672`、管理界面 `15672` | 消息基础设施；应用消费链路尚未实现 |
 | Elasticsearch | `8.17.0`，三个节点 | HTTP `9201/9202/9203`、transport `9301/9302/9303` | 认证和 TLS 集群；准备证书、外部网络和数据目录 |
 | Kibana | `8.17.0` | `5601` | 连接 ES；先设置 `kibana_system` 密码 |
 
-网关、用户、视频服务仍需各自准备本机运行配置，`.env` 仅供 Compose 插值，不会自动写入或替换 Kratos YAML。MySQL、Redis Cluster 和 Consul 由已有外部环境提供；默认 localhost 连接方式以 Go 服务在宿主机运行作为前提。若将业务放进容器，须另行适配连接地址、服务发现、资源目录和镜像构建。
+网关、用户、视频服务仍需各自准备本机运行配置，`.env` 仅供 Compose 插值，不会自动写入或替换 Kratos YAML。MySQL、Redis Cluster 和 Nacos 由已有外部环境提供；默认 localhost 连接方式以 Go 服务在宿主机运行作为前提。若将业务放进容器，须另行适配连接地址、服务发现、资源目录和镜像构建。
 
-当前网关与用户示例都使用 gRPC `9001`，网关 HTTP 也为 `8001`；用户/视频进程目前只启动 gRPC，不能把示例中的 HTTP 段当成已监听端口。多进程同机运行时需要在各自本机配置中分配独立 gRPC 端口，并核对 Consul 公布地址。DTM 注册与回调地址需单独核对，修改 Compose 发布端口不会自动修改这些配置。
+当前网关与用户示例都使用 gRPC `9001`，网关 HTTP 也为 `8001`；用户/视频进程目前只启动 gRPC，不能把示例中的 HTTP 段当成已监听端口。多进程同机运行时需要在各自本机配置中分配独立 gRPC 端口，并核对 Nacos 中注册的地址能被相应 RPC 客户端访问。DTM 协调器和回调地址在网关 YAML 中分别配置。
 
 ## 历史业务 Dockerfile
 
@@ -105,7 +105,7 @@ Kibana 环境变量不会自动创建/修改这个账户；浏览器登录使用
 
 RabbitMQ 使用正确的 `RABBITMQ_DEFAULT_VHOST`，默认 `video_web`；账号和 vhost 只作用于新数据初始化。固定 `hostname: rabbitmq` 以稳定节点身份。此示例不再挂载未知本机 `rabbitmq.conf`，使用镜像默认配置；若旧实例有定制设置，先审查并用本机 override 只读挂载，不能认为本配置等价于原有运行实例。
 
-DTM 固定 `1.19.0`，boltdb 的工作目录和挂载均为 `/var/lib/dtm`。网关现有启动逻辑会向 Consul 注册 DTM；服务示例配置和注册地址仍需人工核对。DTM 容器调用 Go 服务时必须能访问 Consul 中公布的地址，容器内 `localhost` 不是宿主机；普通 RPC 与 Saga 的发现路径也不同，本批不修改它们。
+DTM 固定 `1.19.0`，boltdb 的工作目录和挂载均为 `/var/lib/dtm`。宿主机上的网关可将 `dtm.dtm_config.target` 配为 `127.0.0.1:36790`。`user_endpoint` 和 `video_endpoint` 使用 DTM 容器可达的地址。例如 Docker Desktop 可通过 `host.docker.internal` 访问宿主机上对容器可达的 gRPC 监听端口。业务 gRPC 客户端通过 Nacos 发现实例。
 
 Jaeger all-in-one 固定 `1.67.0`，保留项目原有 collector 端口并打开 OTLP/Zipkin。使用内存存储，重启会丢失 trace，不能当作持久化监控。完成上述前提后，可按需单独启动非 ES 组件：
 

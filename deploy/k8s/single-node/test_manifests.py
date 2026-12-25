@@ -199,7 +199,7 @@ class LocalPathStorageTests(unittest.TestCase):
             self.assertEqual(document["metadata"]["namespace"], "videoweb")
         secret = next(doc for doc in CHECKS.load_documents(ROOT / "01-secrets.example.yaml") if doc["metadata"]["name"] == "mysql-auth")
         self.assertEqual(secret["metadata"]["namespace"], "videoweb")
-        self.assertEqual(set(secret["stringData"]), {"root-password", "app-password"})
+        self.assertEqual(set(secret["stringData"]), {"root-password", "app-password", "dtm-password"})
         pod = self.mysql["spec"]["template"]["spec"]
         self.assertEqual(self.mysql["spec"]["serviceName"], "mysql-headless")
         bootstrap = next(volume for volume in pod["volumes"] if volume["name"] == "bootstrap")
@@ -269,7 +269,7 @@ class LocalPathStorageTests(unittest.TestCase):
             re.findall(r"(?m)^\s*proxy_pass\s+([^;]+);", config),
             ["http://vw-frontend.videoweb.svc.cluster.local:80"],
         )
-        for service_name in ("kibana", "consul"):
+        for service_name in ("kibana",):
             policy = resources[("NetworkPolicy", f"videoweb-{service_name}-from-nginx")]
             self.assertEqual(policy["spec"]["ingress"], [])
 

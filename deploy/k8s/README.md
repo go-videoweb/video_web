@@ -19,7 +19,7 @@
 | `mysql.yaml` | `infrastructure` | 单实例 MySQL、项目库和账号初始化 |
 | `redis.yaml`、`redis-init.yaml` | `infrastructure` | 六个 Redis Pod，三个主分片、三个副本，首次建集群 Job |
 | `mongodb.yaml`、`mongodb-init.yaml` | `infrastructure` | 带认证的单成员 rs0、副本集初始化 Job |
-| `consul.yaml` | `infrastructure` | 单实例服务发现，开发模式未配置 ACL/TLS |
+| `nacos.yaml` | `infrastructure` | 单实例 Nacos Naming，启用客户端认证 |
 | `dtm.yaml` | `infrastructure` | 单实例 DTM、持久化 BoltDB |
 | `jaeger.yaml` | `infrastructure` | 内存追踪存储，重启丢失追踪数据 |
 | `rabbitmq.yaml` | `videoweb` | 单实例 RabbitMQ 4.4.1、配置、管理界面和持久卷 |
@@ -44,9 +44,9 @@
 
 所有工作负载使用 `nodeSelector: workload=heavy`，对应快照中的 `home-worker` 和 `k3s-worker-02`；不在资源较紧张的 `zey-tencentcloud01` 控制节点上运行业务，也不修改节点标签或污点。Redis 使用软反亲和分散 Pod，但两个物理节点不能提供三个独立故障域，不保证任一工作节点离线后集群仍可写。
 
-常驻容器合计 requests 为 CPU 2100m、内存 4544 MiB，memory limits 合计 10624 MiB；不包含初始化 Job、Longhorn、系统组件和集群已有业务的额外消耗。视频转码可突发占用 CPU 和内存，512 MiB ES 堆、Redis 每节点 128 MiB maxmemory 等配置只适用于小规模开发。应以实时 Allocatable、实际用量和磁盘余量判断能否部署，而不是仅看节点总内存。
+常驻容器合计 requests 为 CPU 2200m、内存 4928 MiB，memory limits 合计 11392 MiB；不包含初始化 Job、Longhorn、系统组件和集群已有业务的额外消耗。视频转码可突发占用 CPU 和内存，512 MiB ES 堆、Redis 每节点 128 MiB maxmemory 等配置只适用于小规模开发。应以实时 Allocatable、实际用量和磁盘余量判断能否部署，而不是仅看节点总内存。
 
-持久卷逻辑容量共 70 GiB，两个 Longhorn 副本约需 140 GiB 原始空间，另加快照、备份、文件系统和余量。RWX 媒体卷依赖 Longhorn share-manager/NFS；核对两个工作节点的 NFS 客户端、iSCSI、存储磁盘和集群已有 multipath 设置。不要通过本清单自动调整主机服务。
+持久卷逻辑容量共 71 GiB，两个 Longhorn 副本约需 142 GiB 原始空间，另加快照、备份、文件系统和余量。RWX 媒体卷依赖 Longhorn share-manager/NFS；核对两个工作节点的 NFS 客户端、iSCSI、存储磁盘和集群已有 multipath 设置。不要通过本清单自动调整主机服务。
 
 StorageClass 的副本数不等于 MySQL/MongoDB/ES/RabbitMQ 服务副本数；这些仍是单实例，节点故障会导致服务中断并等待重调度。Pod 的 nodeSelector 也不会约束 Longhorn 存储副本所在节点；需在 Longhorn 中确认至少两个独立、可调度且容量足够的存储节点及磁盘。清单不改变 Longhorn 全局默认设置。
 
@@ -103,6 +103,8 @@ docker --context desktop-linux build --builder <builder-name> --platform linux/a
 - 从三个 `config/*.example.yaml` 准备 `local/vw_user.yaml`、`local/vw_video.yaml`、`local/vw_gateway.yaml`。
 - 准备 ES 证书 `local/tls.key`、`local/tls.crt`、`local/ca.crt`。
 
+Nacos 固定使用 `nacos/nacos-server:v2.5.2` 的 standalone 模式，数据写入 `/home/nacos/data`。为 `nacos-auth` 准备独立随机的 `identity-key` 和 `identity-value`，用 `openssl rand -base64 32` 生成 `token`。应用的客户端账号和密码填写在各自 YAML 的 `registry.nacos` 中。
+
 MySQL app-password 仅允许字母、数字、下划线和连字符；应用数据库名固定为 `vw_user`、`vw_video`，barrier 库为 `dtm_barrier`。推荐各密码使用独立随机十六进制字符串。MongoDB app-password 尤其需要 URI 安全字符：当前用户服务只拼接 host/port，模板将 `videoweb:密码@主机` 放在 mongo.host，不能只修改未被代码使用的 password 字段。视频服务则读取 username/password，两份配置必须与 mongodb-auth 中的账号密码一致。MongoDB app 用户位于 admin，授权 video_web 和 dtm_barrier。
 
 MongoDB keyfile 使用 `openssl rand -base64 756` 生成，填为完整字符串或 YAML 多行块，不是管理员密码；RabbitMQ cookie 也应独立随机生成。网关还需真实 JWT secret 和 SMTP 参数。Kratos 不会替换 YAML 中的环境变量占位符，应用配置 Secret 中必须是最终值。
@@ -132,7 +134,7 @@ StorageClass 需要集群级权限。确认没有同名资源冲突后执行：
 kubectl apply -f deploy/k8s/01-storage-class.yaml
 kubectl apply -f deploy/k8s/02-shared-resources.yaml
 kubectl apply -f deploy/k8s/03-network-policy.yaml
-kubectl apply -f deploy/k8s/consul.yaml
+kubectl apply -f deploy/k8s/nacos.yaml
 kubectl apply -f deploy/k8s/jaeger.yaml
 kubectl apply -f deploy/k8s/dtm.yaml
 kubectl apply -f deploy/k8s/mysql.yaml
@@ -145,13 +147,21 @@ kubectl -n infrastructure wait --for=condition=complete job/redis-cluster-init -
 kubectl -n infrastructure wait --for=condition=complete job/mongodb-rs-init --timeout=900s
 kubectl -n infrastructure rollout status statefulset/mysql --timeout=600s
 kubectl -n infrastructure rollout status statefulset/mongodb --timeout=600s
-kubectl -n infrastructure rollout status statefulset/consul --timeout=600s
+kubectl -n infrastructure rollout status statefulset/nacos --timeout=600s
 kubectl -n infrastructure rollout status statefulset/dtm --timeout=600s
 ```
 
 Redis Job 只对全新空节点建集群；完整集群直接退出，部分建成的集群拒绝自动重置。MongoDB Job 只初始化新的 rs0 或验证已有单成员配置，不执行 reconfig。失败时查 Job 日志并人工排查，不能通过删 PVC 或重建 Job 代替修复。完成的 Job 保留用于审计，Job 模板具有不可变字段，更新清单前需明确是否需要另一个版本的 Job。
 
 MongoDB readiness 在成为 primary 后才成功，因此必须先提交初始化 Job，再等待 MongoDB Ready，避免循环等待。Redis 的 PING 探针仅证明进程可访问，不能替代 cluster_state 与槽分配检查。
+
+Nacos 启动后，通过端口转发访问控制台。
+
+```sh
+kubectl -n infrastructure port-forward svc/nacos 8848:8848
+```
+
+打开 `http://127.0.0.1:8848/nacos/`，初始化管理员密码并登录。创建业务客户端用户，为其分配 `public` 命名空间 `VIDEOWEB` 分组下的服务读写权限。客户端账号和密码须与各业务 YAML 的 `registry.nacos` 一致。
 
 ### 2. 导入业务表
 
@@ -189,7 +199,7 @@ kubectl apply -f deploy/k8s/vw-gateway.yaml
 kubectl -n videoweb rollout status deployment/vw-gateway --timeout=600s
 ```
 
-应用均为单副本 Recreate：当前源码使用固定 Consul 实例 ID，不能直接增加副本，否则注册会互相覆盖。注册的用户/视频服务名保留 `videoweb.user.service`、`videoweb.video.service`，与 Kubernetes Service 名不同。网关将 DTM 注册为 `dtm`，两条 Saga 地址对齐 `discovery:///dtm`；CONSUL_HTTP_ADDR 同时覆盖公共 resolver 的默认地址。DTM 通过服务发现回调用户/视频 RPC，Consul 也会主动进行健康检查。
+业务 Deployment 使用单副本 Recreate。用户和视频在 Nacos 注册为 `videoweb.user.service`、`videoweb.video.service`，业务 RPC 通过 Nacos 发现实例。网关向 `dtm.infrastructure.svc.cluster.local:36790` 提交 Saga，DTM 通过 YAML 中配置的用户和视频 Kubernetes Service DNS 执行分支与补偿。应用启动时加载本地 YAML。
 
 后续协议升级仍先视频服务、后网关，尤其游客详情和 DASH 路由兼容。TCP readiness 仅检查监听，不证明业务表完整、事务补偿成功或播放器可用；部署后需要另行验证注册登录、上传、游客详情、DASH 播放和 Saga。
 
@@ -224,7 +234,7 @@ kubectl -n videoweb exec rabbitmq-0 -- rabbitmqctl list_permissions -p video_web
 
 ## 网络访问与日常维护
 
-所有 Service 为 ClusterIP，不开放 NodePort、LoadBalancer 或公网 Ingress。策略只限制标签 `app.kubernetes.io/part-of=videoweb` 的 Pod，不接管基础设施命名空间内的其他应用；允许本项目基础设施内部通信、videoweb 访问基础设施，以及 Consul/DTM 访问业务服务。不限制 egress，以保留 DNS、SMTP、服务发现和现有回调链路。真正的租户隔离需要更细的账号、RBAC 和网络规划。
+所有 Service 为 ClusterIP，不开放 NodePort、LoadBalancer 或公网 Ingress。策略只限制标签 `app.kubernetes.io/part-of=videoweb` 的 Pod，不接管基础设施命名空间内的其他应用；允许本项目基础设施内部通信、videoweb 访问基础设施，以及 DTM 回调业务服务。不限制 egress，以保留 DNS、SMTP、服务发现和现有回调链路。真正的租户隔离需要更细的账号、RBAC 和网络规划。
 
 本地访问示例，port-forward 默认只监听回环地址，分别在终端运行：
 

@@ -3,19 +3,19 @@ package data
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
-	"github.com/go-kratos/kratos/contrib/registry/consul/v2"
 	"github.com/go-kratos/kratos/v2/middleware/recovery"
 	"github.com/go-kratos/kratos/v2/middleware/tracing"
 	"github.com/go-kratos/kratos/v2/registry"
 	"github.com/go-kratos/kratos/v2/transport/grpc"
-	consulAPI "github.com/hashicorp/consul/api"
 	"github.com/redis/go-redis/v9"
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 	utilCtx "util/context"
 	"util/dbutil"
 	mysql2 "util/dbutil/mysqlutil"
+	"util/naming"
 	favorv1 "vw_user/api/v1/favorites"
 	idv1 "vw_user/api/v1/identity"
 	infov1 "vw_user/api/v1/userinfo"
@@ -25,6 +25,7 @@ import (
 
 	"github.com/go-kratos/kratos/v2/log"
 	"github.com/google/wire"
+	grpcgo "google.golang.org/grpc"
 )
 
 // ProviderSet is data providers.
@@ -41,11 +42,11 @@ var ProviderSet = wire.NewSet(
 	NewVideoCommentRepo,
 
 	// Client
-	NewDiscovery,
-	NewRegistrar,
-	NewUserinfoClient,
-	NewFavoriteClient,
-	NewIdentityClient,
+	NewUserConnection,
+	wire.Bind(new(grpcgo.ClientConnInterface), new(*grpcgo.ClientConn)),
+	infov1.NewUserinfoClient,
+	favorv1.NewFavoriteClient,
+	idv1.NewIdentityClient,
 )
 
 type keyType struct{}
@@ -108,30 +109,6 @@ func NewMySQL(c *conf.Data) *gorm.DB {
 	return db
 }
 
-func NewDiscovery(conf *conf.Registry) registry.Discovery {
-	c := consulAPI.DefaultConfig()
-	c.Address = conf.Consul.Address
-	c.Scheme = conf.Consul.Scheme
-	cli, err := consulAPI.NewClient(c)
-	if err != nil {
-		panic(err)
-	}
-	r := consul.New(cli, consul.WithHealthCheck(false))
-	return r
-}
-
-func NewRegistrar(conf *conf.Registry) registry.Registrar {
-	c := consulAPI.DefaultConfig()
-	c.Address = conf.Consul.Address
-	c.Scheme = conf.Consul.Scheme
-	cli, err := consulAPI.NewClient(c)
-	if err != nil {
-		panic(err)
-	}
-	r := consul.New(cli, consul.WithHealthCheck(false))
-	return r
-}
-
 func NewRedisClusterClient(c *conf.Data) *redis.ClusterClient {
 	var address []string
 	ipAddress := c.RedisCluster.Host
@@ -158,43 +135,26 @@ func NewRedisClusterClient(c *conf.Data) *redis.ClusterClient {
 	return redisCluster
 }
 
-func NewUserinfoClient(r registry.Discovery, s *conf.Service) infov1.UserinfoClient {
+// NewUserConnection 为用户资料、收藏和身份 RPC 创建共用连接，仅订阅一次用户服务。
+// 输入为服务发现及用户端点，例如 discovery:///videoweb.user.service；返回连接和关闭回调。
+func NewUserConnection(r registry.Discovery, s *conf.Service) (*grpcgo.ClientConn, func(), error) {
+	endpoint := s.GetUser().GetEndpoint()
+	if endpoint == "" {
+		return nil, nil, errors.New("用户服务端点未配置")
+	}
 	conn, err := grpc.DialInsecure(
 		context.Background(),
-		grpc.WithEndpoint(s.User.Endpoint),
-		grpc.WithDiscovery(r),
+		grpc.WithEndpoint(endpoint),
+		naming.WithGRPCDiscovery(r),
 		grpc.WithMiddleware(
 			recovery.Recovery(),
 			tracing.Client(),
 		),
 	)
 	if err != nil {
-		panic(err)
+		return nil, nil, err
 	}
-	return infov1.NewUserinfoClient(conn)
-}
-
-// NewFavoriteClient 通过已有用户服务发现配置创建收藏夹元信息客户端。
-// 输入：服务发现与用户服务端点；输出：客户端，连接构造失败沿用现有初始化策略终止启动。
-func NewFavoriteClient(r registry.Discovery, s *conf.Service) favorv1.FavoriteClient {
-	conn, err := grpc.DialInsecure(context.Background(),
-		grpc.WithEndpoint(s.User.Endpoint), grpc.WithDiscovery(r),
-		grpc.WithMiddleware(recovery.Recovery(), tracing.Client()))
-	if err != nil {
-		panic(err)
-	}
-	return favorv1.NewFavoriteClient(conn)
-}
-
-// NewIdentityClient 复用用户服务发现配置，供关联数据清理前校验注销状态。
-func NewIdentityClient(r registry.Discovery, s *conf.Service) idv1.IdentityClient {
-	conn, err := grpc.DialInsecure(context.Background(),
-		grpc.WithEndpoint(s.User.Endpoint), grpc.WithDiscovery(r),
-		grpc.WithMiddleware(recovery.Recovery(), tracing.Client()))
-	if err != nil {
-		panic(err)
-	}
-	return idv1.NewIdentityClient(conn)
+	return conn, func() { _ = conn.Close() }, nil
 }
 
 // WithTx 使用 GORM 管理本地事务，向仓储传递同一连接，并向调用方返回提交错误。

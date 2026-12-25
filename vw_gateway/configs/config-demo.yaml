@@ -12,16 +12,22 @@ log:
   max_age: 7
   max_count: 5
 registry:
-  consul:
-    address: 127.0.0.1:8500
-    scheme: http
+  nacos:
+    address: 127.0.0.1:8848
+    namespace_id: public
+    group: VIDEOWEB
+    timeout: 5s
+    username: ""
+    password: ""
 trace:
   endpoint: http://127.0.0.1:14268/api/traces
 
 dtm:
-  driver: 'dtm-driver-kratos' # name of the driver to handle register/discover
-  target: 'consul://127.0.0.1:8500/dtmservice' # register dtm server to this url
-  endpoint: 'grpc://localhost:36790'
+  dtm_config:
+    target: 127.0.0.1:36790
+    # 回调地址必须能从 DTM 所在的进程或容器访问。
+    user_endpoint: 127.0.0.1:9001
+    video_endpoint: 127.0.0.1:9002
 
 service:
   public_site_origin: "http://127.0.0.1:5173" # 公网部署时填写浏览器访问前端的地址

@@ -1,4 +1,4 @@
-# 固定单副本和 Recreate，避免源码写死的 Consul 实例 ID 被并行实例覆盖；镜像需先构建并分发。
+# 保持单副本和 Recreate，使用当前部署的本地卷；镜像需先构建并分发。
 apiVersion: "v1"
 kind: "Service"
 metadata:
@@ -54,10 +54,6 @@ spec:
             - "-conf"
             - "/etc/videoweb/config.yaml"
           env:
-            -
-              # Consul API 默认地址，供 util/resolver 的 DefaultConfig 使用，避免 Saga 查址误连 localhost。
-              name: "CONSUL_HTTP_ADDR"
-              value: "http://consul.infrastructure.svc.cluster.local:8500"
             -
               # Go 运行时管理内存的软限制（此处单位 MiB）；不是容器硬上限，也不约束 ffmpeg 等子进程。
               name: "GOMEMLIMIT"

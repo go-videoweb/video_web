@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -93,7 +91,7 @@ func (d *localUserDiscovery) GetService(ctx context.Context, serviceName string)
 	}}, nil
 }
 
-// Watch 创建可关闭的发现订阅，不连接真实 Consul。
+// Watch 创建可关闭的发现订阅，不连接真实注册中心。
 func (d *localUserDiscovery) Watch(ctx context.Context, serviceName string) (registry.Watcher, error) {
 	instances, err := d.GetService(ctx, serviceName)
 	if err != nil {
@@ -229,11 +227,7 @@ func TestAccountDeletionRPCTimeout(t *testing.T) {
 
 // TestIdentityInitializationFailure 验证 RPC 初始化失败会释放已经建立的 RabbitMQ 连接。
 func TestIdentityInitializationFailure(t *testing.T) {
-	consul := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`"127.0.0.1:8300"`))
-	}))
-	defer consul.Close()
-	d, err := NewData(testConfig(strings.TrimPrefix(consul.URL, "http://")))
+	d, err := NewData(testConfig(), &localUserDiscovery{endpoint: "grpc://127.0.0.1:9001"})
 	if err != nil {
 		t.Fatal(err)
 	}

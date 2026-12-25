@@ -4,7 +4,6 @@ import (
 	"context"
 	stderr "errors"
 	"github.com/go-kratos/kratos/v2/log"
-	"util/resolver"
 	interactv1 "vw_gateway/api/v1/video/video_interact"
 	"vw_gateway/internal/biz/videobiz"
 	"vw_gateway/internal/pkg/ecode/errdef"
@@ -54,16 +53,13 @@ func (i *interactRepo) UpvoteVideo(ctx context.Context, userId int64, videoId in
 		VideoId: videoId,
 	})
 
-	videoAddr, err := resolver.GetRandomAddr(ctx, videoService)
 	if err != nil {
 		return false, err
 	}
 
-	userAddr, err := resolver.GetRandomAddr(ctx, userService)
-	if err != nil {
-		return false, err
-	}
-	gid, saga := newSaga(ctx, i.data.dtmServerAddr)
+	endpoints := i.data.sagaEndpoints
+	userAddr, videoAddr := endpoints.user, endpoints.video
+	gid, saga := newSaga(ctx, endpoints.coordinator)
 	i.logger.Infof("[UpvoteVideo] gid: %s", gid)
 
 	isUpvoted := checkIsUpvoted(origin.Status)
@@ -138,7 +134,7 @@ func (i *interactRepo) RecordVideoShare(ctx context.Context, userId, videoId int
 }
 
 // ThrowShells 读取原个人状态后编排用户余额、视频计数和个人状态的 Saga。
-// 输入：用户/视频 ID 和本次投递数量；输出：查询、发现或 Saga 执行错误，累计数量超过 2 时拒绝。
+// 输入：用户/视频 ID 和本次投递数量；输出：查询或 Saga 执行错误，累计数量超过 2 时拒绝。
 // 状态分支携带变更前数量供补偿使用；此方法不会直接写数据库，也不保证跨 GID 的并发串行化。
 func (i *interactRepo) ThrowShells(ctx context.Context, userId int64, videoId int64, count int32) error {
 	origin, err := i.data.videoInteractClient.GetUserVideoStatus(ctx, &interactGRPC.GetUserVideoStatusReq{
@@ -159,17 +155,9 @@ func (i *interactRepo) ThrowShells(ctx context.Context, userId int64, videoId in
 		return err
 	}
 
-	videoAddr, err := resolver.GetRandomAddr(ctx, videoService)
-	if err != nil {
-		return err
-	}
-
-	userAddr, err := resolver.GetRandomAddr(ctx, userService)
-	if err != nil {
-		return err
-	}
-
-	gid, saga := newSaga(ctx, i.data.dtmServerAddr)
+	endpoints := i.data.sagaEndpoints
+	userAddr, videoAddr := endpoints.user, endpoints.video
+	gid, saga := newSaga(ctx, endpoints.coordinator)
 	i.logger.Infof("[ThrowShells] gid: %s", gid)
 
 	wrapSagaAdd(

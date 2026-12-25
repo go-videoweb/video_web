@@ -1,6 +1,6 @@
 # 视频服务（vw_video）
 
-VideoWeb 的视频域服务，基于 go-kratos 提供内部 gRPC 接口。Consul 注册名为 `videoweb.video.service`；评论作为本服务内的模块维护，没有独立评论服务。正式入口为 `cmd/vw_video`。
+VideoWeb 的视频域服务，基于 go-kratos 提供内部 gRPC 接口。Nacos 注册名为 `videoweb.video.service`；评论作为本服务内的模块维护，没有独立评论服务。正式入口为 `cmd/vw_video`。
 
 ## 主要职责
 
@@ -29,9 +29,9 @@ VideoWeb 的视频域服务，基于 go-kratos 提供内部 gRPC 接口。Consul
 
 使用 Go 1.25 或更高版本。四个服务的 Docker 构建镜像统一为 `golang:1.25-bookworm`，各模块的 `go.mod` 已声明 `go 1.25.0`。保留后端仓库的兄弟模块布局，供本地 `replace` 解析公共工具和服务协议。
 
-当前从本地文件加载配置，Consul 用于服务注册和发现；Consul 配置中心读取与热更新尚未实现。真实密码保存在被忽略的本机配置或 Kubernetes Secret 中，YAML 占位符不会自动展开。
+当前从本地文件加载配置，Nacos Naming 用于服务注册和发现。配置中心读取与热更新留在后续批次。真实密码保存在被忽略的本机配置或 Kubernetes Secret 中，YAML 占位符不会自动展开。
 
-主要依赖 MySQL、Redis Cluster、Consul、用户服务及配置的 Jaeger 追踪端点。媒体处理需要 PATH 中可执行的 `ffmpeg` 和 `ffprobe`。当前业务启动不依赖 MongoDB 或 Elasticsearch。
+主要依赖 MySQL、Redis Cluster、Nacos、用户服务及配置的 Jaeger 追踪端点。媒体处理需要 PATH 中可执行的 `ffmpeg` 和 `ffprobe`。当前业务启动不依赖 MongoDB 或 Elasticsearch。
 
 用户和视频服务连接同一实例的 `videoweb` 库，schema 与种子数据需预先准备。Redis 使用 Cluster 协议。用户 RPC 发现目标为 `discovery:///videoweb.user.service`，注册实例的地址必须对本服务可达。
 

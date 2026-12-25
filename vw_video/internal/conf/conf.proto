@@ -56,11 +56,17 @@ message Data {
 }
 
 message Registry {
-    message Consul {
+    reserved 1;
+    reserved "consul";
+    message Nacos {
         string address = 1;
-        string scheme  = 2;
+        string namespace_id = 2;
+        string group = 3;
+        google.protobuf.Duration timeout = 4;
+        string username = 5;
+        string password = 6;
     }
-    Consul consul = 1;
+    Nacos nacos = 2;
 }
 
 message Trace {

@@ -59,7 +59,7 @@ func TestFavoriteWriteHTTP(t *testing.T) {
 	logger := log.NewStdLogger(io.Discard)
 	client := &favoriteWriteHTTPClient{t: t}
 	// 只装配视频客户端，误调用用户服务或 DTM 会导致测试失败。
-	data, cleanup, err := videodata.NewData(logger, nil, nil, client, nil, nil)
+	data, cleanup, err := videodata.NewData(logger, nil, nil, client, nil, nil, videodata.SagaEndpoints{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -56,19 +56,3 @@ spec:
   policyTypes: [Ingress]
   # 可选 HTTPS 覆盖清单为入口添加 Kibana 放行规则。
   ingress: []
----
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: videoweb-consul-from-nginx
-  namespace: videoweb
-  labels:
-    app.kubernetes.io/name: videoweb-nginx
-spec:
-  podSelector:
-    matchLabels:
-      app.kubernetes.io/part-of: videoweb
-      app.kubernetes.io/name: consul
-  policyTypes: [Ingress]
-  # 可选 HTTPS 覆盖清单为入口添加 Consul 放行规则。
-  ingress: []

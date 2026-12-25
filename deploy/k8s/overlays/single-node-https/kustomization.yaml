@@ -33,9 +33,6 @@ patches:
                   - name: tls
                     mountPath: /etc/nginx/videoweb-tls
                     readOnly: true
-                  - name: consul-auth
-                    mountPath: /etc/nginx/videoweb-auth
-                    readOnly: true
             volumes:
               - name: tls
                 secret:
@@ -44,12 +41,6 @@ patches:
                   items:
                     - {key: tls.crt, path: tls.crt}
                     - {key: tls.key, path: tls.key}
-              - name: consul-auth
-                secret:
-                  secretName: videoweb-nginx-consul-auth
-                  defaultMode: 288
-                  items:
-                    - {key: consul.htpasswd, path: consul.htpasswd}
   - patch: |-
       apiVersion: v1
       kind: Service
@@ -89,19 +80,3 @@ patches:
             ports:
               - protocol: TCP
                 port: 5601
-  - target:
-      kind: NetworkPolicy
-      name: videoweb-consul-from-nginx
-      namespace: videoweb
-    patch: |-
-      - op: replace
-        path: /spec/ingress
-        value:
-          - from:
-              - podSelector:
-                  matchLabels:
-                    app.kubernetes.io/name: videoweb-nginx
-                    app.kubernetes.io/component: edge-proxy
-            ports:
-              - protocol: TCP
-                port: 8500

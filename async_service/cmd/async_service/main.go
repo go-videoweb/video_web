@@ -10,6 +10,7 @@ import (
 	"async_service/internal/conf"
 	"async_service/server"
 	"util/monitor"
+	"util/naming"
 
 	"github.com/go-kratos/kratos/v2"
 	"github.com/go-kratos/kratos/v2/config"
@@ -72,7 +73,18 @@ func run(logger log.Logger) error {
 		}
 		defer shutdownTracing(logger)
 	}
-	app, cleanup, err := wireApp(&bc, logger)
+	nacos := bc.GetRegistry().GetNacos()
+	namingRegistry, closeNaming, err := naming.New(naming.Config{
+		Address: nacos.GetAddress(), NamespaceID: nacos.GetNamespaceId(),
+		Group: nacos.GetGroup(), Timeout: nacos.GetTimeout().AsDuration(),
+		Username: nacos.GetUsername(), Password: nacos.GetPassword(),
+	})
+	if err != nil {
+		return err
+	}
+	defer closeNaming()
+
+	app, cleanup, err := wireApp(&bc, namingRegistry, logger)
 	if err != nil {
 		return err
 	}

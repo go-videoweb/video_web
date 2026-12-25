@@ -110,7 +110,7 @@ func TestCommentBarrageHTTP(t *testing.T) {
 	t.Cleanup(func() { _ = cache.Close() })
 	logger := log.NewStdLogger(io.Discard)
 	cc, bc := &commentHTTPClient{t: t}, &barrageHTTPClient{t: t}
-	d, cleanup, err := videodata.NewData(logger, nil, nil, bc, cc, nil)
+	d, cleanup, err := videodata.NewData(logger, nil, nil, bc, cc, nil, videodata.SagaEndpoints{})
 	if err != nil {
 		t.Fatal(err)
 	}

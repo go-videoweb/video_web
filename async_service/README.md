@@ -1,22 +1,22 @@
 # 异步服务
 
-当前通过 Kratos 管理 RabbitMQ 消费生命周期，启动后订阅 `retry_queue1`，经 service/biz/data 处理消息，并通过 Consul 发现用户服务、调用注销续办 RPC。没有 HTTP/gRPC 监听端口，不注册空的 Consul 服务实例。
+当前通过 Kratos 管理 RabbitMQ 消费生命周期，启动后订阅 `retry_queue1`，经 service/biz/data 处理消息，并通过 Nacos 发现用户服务、调用注销续办 RPC。后台消费者没有可注册的 HTTP/gRPC 监听端口。
 
 ## 启动
 
-从本模块目录复制 `configs/config-demo.yaml` 为本机配置，替换 RabbitMQ 密码，并设置 Consul/RabbitMQ 的真实地址。建议将实际运行配置放在被忽略的 `configs/config.yaml`，用明确文件路径启动，避免同时加载示例和本机配置：
+从本模块目录复制 `configs/config-demo.yaml` 为本机配置，设置 Nacos 与 RabbitMQ 的实际地址和凭据。Nacos 的 namespace ID 和 group 应与用户服务一致。建议将实际运行配置放在被忽略的 `configs/config.yaml`，用明确文件路径启动，避免同时加载示例和本机配置：
 
 ```sh
 go run ./cmd/async_service -conf ./configs/config.yaml
 ```
 
-集群内 Consul 地址通常为 `consul.infrastructure.svc.cluster.local:8500`，RabbitMQ 主机为 `rabbitmq.videoweb.svc.cluster.local`、端口 5672、vhost `video_web`，用户名和密码须与部署的 Secret 对应。当前使用官方 `rabbitmq-amqp-go-client v1.4.0`，通过 AMQP 1.0 明文连接 RabbitMQ 4.x，显式采用用户名/密码认证；仍使用既有 5672 端口，不需要增加 HTTP 管理端口依赖。客户端要求 Go 1.25 或更高版本，共享 util 的服务模块同步提高最低 Go 版本。
+集群内 Nacos 使用部署环境的 Service 地址，RabbitMQ 主机为 `rabbitmq.videoweb.svc.cluster.local`、端口 5672、vhost `video_web`，用户名和密码须与部署的 Secret 对应。当前使用官方 `rabbitmq-amqp-go-client v1.4.0`，通过 AMQP 1.0 明文连接 RabbitMQ 4.x，显式采用用户名/密码认证；仍使用既有 5672 端口，不需要增加 HTTP 管理端口依赖。客户端要求 Go 1.25 或更高版本，共享 util 的服务模块同步提高最低 Go 版本。
 
-启动时先请求 Consul 的 leader 状态，再建立 RabbitMQ 和复用的用户 RPC 客户端，最后声明路由并启动一个订阅。Consul 默认 HTTP 超时为 5 秒，RabbitMQ TCP 与 AMQP 握手总超时为 10 秒。检查失败时启动失败并关闭资源，错误不打印消息连接的密码或完整 URI。Consul 检查只证明服务可访问，用户 RPC 是否可调用仍需实际发现实例并执行请求验证。
+启动时通过 Nacos 查询 `videoweb.user.service` 的可用实例，再建立 RabbitMQ 和复用的用户 RPC 客户端，最后声明路由并启动一个订阅。发现检查默认超时为 5 秒，RabbitMQ TCP 与 AMQP 握手总超时为 10 秒。发现失败或实例列表为空时退出，日志省略凭据和完整 URI。通过查询说明服务已注册，RPC 可用性由实际调用确认。
 
 追踪地址为空时不初始化追踪；需要时配置 `trace.endpoint`，复用本仓库 `util/monitor`。本服务不再依赖发布版 `vw_sharelib`。旧 DAL、缓存和索引占位文件本批保留，不会初始化 MySQL、Redis、MongoDB 或 Elasticsearch。
 
-正常关闭时先取消接收、退避等待和执行中的任务，待消费循环退出、订阅关闭后，再释放用户 RPC、AMQP 和 HTTP 空闲连接。向 AMQP 关闭操作传入最长 5 秒的 context；SDK 底层 TCP 关闭仍有独立等待机制，此值不是完整关闭耗时的硬上限。重复停止安全。显式关闭 SDK 的自动重连和拓扑恢复，不增加失败任务补投。
+正常关闭时先取消接收、退避等待和执行中的任务，待消费循环退出、订阅关闭后，再释放用户 RPC、AMQP 和 Nacos 客户端。向 AMQP 关闭操作传入最长 5 秒的 context；SDK 底层 TCP 关闭仍有独立等待机制，此值不是完整关闭耗时的硬上限。重复停止安全。显式关闭 SDK 的自动重连和拓扑恢复，不增加失败任务补投。
 
 ## 容器镜像
 
@@ -31,7 +31,7 @@ docker run --rm --mount type=bind,src="$(pwd)/async_service/configs/config.yaml"
 
 `<tag>` 是版本占位符，执行前替换为实际标签，构建和运行使用同一标签。部署到 k3s 时同步调整 Deployment 的 image，或使用其当前约定的标签。
 
-`Dockerfile.dockerignore` 排除本机配置、部署凭据、媒体和测试文件；运行配置不写入镜像，挂载文件须允许容器 UID/GID 1000 读取。运行时配置中的 Consul、RabbitMQ 和用户服务地址必须能从容器网络访问，不能直接使用宿主机的 `localhost`。
+`Dockerfile.dockerignore` 排除本机配置、部署凭据、媒体和测试文件；运行配置不写入镜像，挂载文件须允许容器 UID/GID 1000 读取。运行时配置中的 Nacos、RabbitMQ 和用户服务地址须能从容器网络访问。
 
 k3s 部署也使用 `async_service/Dockerfile` 构建的独立镜像，不需要 `SERVICE` 参数，配置路径保持 `/etc/videoweb/config.yaml`。
 
@@ -108,7 +108,7 @@ server.RetryConsumer.process
 | server | 接收消息、记录接收时刻、控制并发、管理取消和单条确认，不解析业务参数或决定退避策略。 |
 | service | 解析 JSON，检查版本、已登记服务和方法、参数类型与必填值、正数用户 ID 和轮次，转换为业务输入。 |
 | biz | 维护最多五轮的业务约束，从接收时刻计算退避，等待后调用仓储并返回本轮结果。 |
-| data | 实现 biz 定义的外部调用接口，复用经 Consul 发现的用户服务 gRPC 客户端。 |
+| data | 实现 biz 定义的外部调用接口，复用经 Nacos 发现的用户服务 gRPC 客户端。 |
 
 共享 `util/retrytask` 保留消息类型、生产者消息构造和追踪 ID；消费者的消息解析与初步校验已移入 service，业务重试上限由 biz 决定。AMQP delivery 和 Accept 不进入 service/biz。
 

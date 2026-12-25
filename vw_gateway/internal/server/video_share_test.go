@@ -50,7 +50,7 @@ func TestVideoShareHTTP(t *testing.T) {
 	t.Cleanup(func() { _ = cache.Close() })
 	logger := log.NewStdLogger(io.Discard)
 	client := &shareHTTPClient{}
-	data, cleanup, err := videodata.NewData(logger, nil, nil, client, nil, nil)
+	data, cleanup, err := videodata.NewData(logger, nil, nil, client, nil, nil, videodata.SagaEndpoints{})
 	if err != nil {
 		t.Fatal(err)
 	}

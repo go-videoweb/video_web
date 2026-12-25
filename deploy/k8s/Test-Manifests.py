@@ -118,8 +118,7 @@ def main():
         require(pod.get("automountServiceAccountToken") is False, f"Unnecessary API token: {name}")
         require(not pod.get("hostNetwork") and not pod.get("hostPID"), f"Host namespace: {name}")
         if name.startswith("vw-"):
-            require(spec["replicas"] == 1 and spec["strategy"]["type"] == "Recreate", f"Fixed Consul ID: {name}")
-            require(any(env.get("name") == "CONSUL_HTTP_ADDR" and env.get("value") == "http://consul.infrastructure.svc.cluster.local:8500" for env in pod["containers"][0]["env"]), f"Default Consul resolver: {name}")
+            require(spec["replicas"] == 1 and spec["strategy"]["type"] == "Recreate", f"Single service replica: {name}")
         if doc["kind"] == "StatefulSet":
             require(("Service", doc["metadata"]["namespace"], spec["serviceName"]) in identities, f"Headless service: {name}")
             for claim in spec.get("volumeClaimTemplates", []):
@@ -158,10 +157,16 @@ def main():
     for name, config in configs.items():
         redis = config["data"]["redis_cluster"]
         require(redis["host"] == "redis-0.redis-headless.infrastructure.svc.cluster.local" and redis["port"] == ["6379"], f"Redis client contract: {name}")
-        require(config["registry"]["consul"]["address"] == "consul.infrastructure.svc.cluster.local:8500", f"Consul config: {name}")
+        require(config["registry"]["nacos"]["address"] == "nacos.infrastructure.svc.cluster.local:8848", f"Nacos config: {name}")
         require(config["trace"]["endpoint"] == "http://jaeger.infrastructure.svc.cluster.local:14268/api/traces", f"Tracing config: {name}")
     require("dtm_config" in configs["vw_gateway"]["dtm"], "Nested DTM protobuf config")
-    require(configs["vw_gateway"]["dtm"]["dtm_config"]["target"] == "discovery:///dtm", "Registered DTM service name")
+    dtm_config = configs["vw_gateway"]["dtm"]["dtm_config"]
+    require(dtm_config["user_endpoint"] == "vw-user.videoweb.svc.cluster.local:9001", "DTM user callback")
+    require(dtm_config["video_endpoint"] == "vw-video.videoweb.svc.cluster.local:9002", "DTM video callback")
+    nacos_service = next(doc for doc in rendered if doc["kind"] == "Service" and doc["metadata"]["name"] == "nacos")
+    require(nacos_service["spec"].get("type", "ClusterIP") == "ClusterIP", "Nacos internal service")
+    require({port["port"] for port in nacos_service["spec"]["ports"]} == {8848, 9848}, "Nacos client API and gRPC ports")
+    require(configs["vw_gateway"]["dtm"]["dtm_config"]["target"] == "dtm.infrastructure.svc.cluster.local:36790", "DTM coordinator Service")
     require(configs["vw_user"]["data"]["mongo"]["host"].startswith("videoweb:CHANGE_ME_MONGO_APP@"), "Existing user Mongo URI contract")
     require(configs["vw_video"]["data"]["mongo"]["username"] == "videoweb", "Video Mongo credentials")
     if args.shell:

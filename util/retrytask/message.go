@@ -9,7 +9,7 @@ import (
 
 const (
 	Version                   uint32 = 1                       // 当前消息格式版本。
-	UserService                      = "videoweb.user.service" // 通过 Consul 发现的逻辑服务名。
+	UserService                      = "videoweb.user.service" // 通过注册中心发现的逻辑服务名。
 	AccountDeletionMethod            = "RetryAccountDeletion"  // 已登记的注销续办 RPC。
 	MaxAccountDeletionRetries uint32 = 5                       // 首次同步执行之后最多五轮自动重试。
 )

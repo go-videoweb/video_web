@@ -19,8 +19,8 @@
 | `10-mysql.yaml` | 1 | videoweb，项目独立 MySQL，挂载 `mysql-bootstrap` 和 `mysql-schema-sql` 完成首次初始化 |
 | `11-redis.yaml`、`12-redis-init.yaml` | 1，无副本 | videoweb，单个节点承载全部槽 |
 | `90-mongodb.yaml`、`91-mongodb-init.yaml` | 可选 1 | videoweb，单成员 rs0，不在默认聚合清单中 |
-| `13-consul.yaml` | 1 | videoweb，服务发现，未配置 ACL/TLS |
-| `14-dtm.yaml` | 1 | videoweb，BoltDB 事务协调 |
+| `13-nacos.yaml` | 1 | videoweb，Nacos Naming，启用客户端认证 |
+| `14-dtm.yaml` | 1 | videoweb，事务协调状态保存在 MySQL 的 `dtm` 库 |
 | `15-jaeger.yaml` | 1 | videoweb，内存追踪数据 |
 | `16-rabbitmq.yaml` | 1 | videoweb，RabbitMQ 4.4.1、配置及管理界面 |
 | `17-elasticsearch.yaml` | 1 | videoweb，ES 认证及 TLS |
@@ -31,11 +31,9 @@
 | `25-nginx.yaml`、`26-nginx-network-policy.yaml` | 1 | videoweb，统一 HTTP/HTTPS 入口及端口放行规则 |
 | `00-namespace.yaml`、`02-network-policy.yaml` | 不适用 | 命名空间和项目 Pod 入站策略 |
 
-## 命名空间迁移边界
+## 部署范围
 
-Kubernetes 不能原地修改 namespaced resource 的命名空间。应用更新后的单节点清单，会在 `videoweb` 创建新的对象；原 `infrastructure` 中已有的 Pod、Service、Secret 和数据不会被移动或删除。原单节点版本使用 Pod 级 `emptyDir`，当前版本改用 `local-path` PVC；跨命名空间新建的 PVC 不会继承旧数据。Redis 槽、Consul 注册/KV、ES 索引及 MongoDB 数据（若启用）都需按计划备份、恢复或重新初始化。不要把新清单直接当作数据迁移步骤，也不要自动删除旧资源。
-
-部署前应确定停机和切换顺序，准备新命名空间所需 Secret、更新 DNS 地址与 Elasticsearch 证书，并确认新 Redis、Consul、DTM、ES 等实例初始化完成后再启用业务服务。本次只修改本单节点方案的清单、示例、校验与说明；没有连接集群、迁移数据、创建新对象或删除旧对象。父目录多节点方案保持原样。
+本套清单在 `videoweb` 创建项目资源。按首次启动顺序初始化基础设施，再启动业务服务。凭据和 Elasticsearch TLS 证书应使用本方案的命名空间和 DNS。
 
 ## 网络策略与 Gateway API
 
@@ -53,7 +51,7 @@ Kubernetes 不能原地修改 namespaced resource 的命名空间。应用更新
 
 公网入口可采用“浏览器 -> Gateway -> 前端 Service -> 前端 Nginx `/api/` -> `vw-gateway`”的同域路径。`24-vw-frontend.yaml` 的前端 Pod 带有 `app.kubernetes.io/part-of: videoweb`，可按现有 NetworkPolicy 访问网关的 HTTP 8001。接入公网入口时，按控制器数据平面 Pod 所在命名空间及标签放行前端 HTTP 端口，跨命名空间引用后端时按需配置 `ReferenceGrant`。
 
-根 `kustomization.yaml` 管理 `25-nginx.yaml` 和 `26-nginx-network-policy.yaml`，并从 `nginx/nginx.conf` 生成入口配置。只有 `videoweb-nginx` 提供 NodePort，默认通过 HTTP `30081` 访问前端及同域 API。证书就绪后可切换到 HTTPS 覆盖清单，按域名访问前端、Kibana 和 Consul。部署及切换步骤见 [Nginx 入口说明](docs/NGINX-ACCESS.md)。
+根 `kustomization.yaml` 管理 `25-nginx.yaml` 和 `26-nginx-network-policy.yaml`，并从 `nginx/nginx.conf` 生成入口配置。只有 `videoweb-nginx` 提供 NodePort，默认通过 HTTP `30081` 访问前端及同域 API。证书就绪后可切换到 HTTPS 覆盖清单，按域名访问前端和 Kibana。Nacos 控制台通过 `kubectl port-forward` 访问。部署及切换步骤见 [Nginx 入口说明](docs/NGINX-ACCESS.md)。
 
 Redis **不是 standalone 协议**：现有 Go 应用使用 `redis.ClusterClient`，因此保留 `--cluster-enabled yes`，仅启动 redis-0，并由 `redis-single-init` 将 0 到 16383 全部槽分配给它。没有其他 Redis 成员、没有主从复制、没有自动故障转移；不是将原六节点集群直接缩容到一节点，也不自动迁移旧槽和数据。初始化只接受单成员的全空槽或完整槽状态，发现旧多成员/部分槽状态即报错，不执行 reset。
 
@@ -69,7 +67,7 @@ Redis **不是 standalone 协议**：现有 Go 应用使用 `redis.ClusterClient
 
 Jaeger 仍使用内存存储，重启丢失 trace；Kibana 对象主要保存在 ES，当前未增加其本地缓存卷。临时文件和 MongoDB keyfile 副本虽然也使用 PVC，但不默认列入业务备份。Secret/ConfigMap 单独保护，不保存在可公开提交的备份配置中。
 
-磁盘请求合计沿用原大小：MySQL/ES 各 10 GiB，Redis/Consul/DTM 各 1 GiB，RabbitMQ 2 GiB；网关 resources 5 GiB、用户 resources 2 GiB、视频 resources 20 GiB，三个业务 tmp 各 1 GiB，异步 tmp 256 MiB。可选 MongoDB 数据 10 GiB、keyfile 16 MiB。请求不预留独立磁盘，仍需监控节点空间与实际用量。
+MySQL/ES 各请求 10 GiB，Redis 请求 1 GiB，Nacos/RabbitMQ 各 2 GiB；网关 resources 5 GiB、用户 resources 2 GiB、视频 resources 20 GiB，三个业务 tmp 各 1 GiB，异步 tmp 256 MiB。可选 MongoDB 数据 10 GiB、keyfile 16 MiB。请求不预留独立磁盘，仍需监控节点空间与实际用量。
 
 默认常驻容器资源预算保持 CPU requests 1750m、内存 requests 3776 MiB、limits 8960 MiB；所有工作负载仍要求 `workload=heavy`，软偏好 `videoweb.io/preferred-worker=true`，不硬编码主机名。
 
@@ -107,18 +105,20 @@ MySQL 和 RabbitMQ 直接以各自镜像内的 UID/GID `999:999` 启动，避开
 
 ## 准备镜像和凭据
 
+只改 Go 代码时，可以用[二进制替换补丁](binary-override/README.md)测试单个后端服务，直接复用已部署镜像和配置。
+
 先检查目标 context、工作节点架构/磁盘和已有同名资源。镜像分别使用 `vw_user/Dockerfile`、`vw_video/Dockerfile`、`vw_gateway/Dockerfile` 和 `async_service/Dockerfile`，构建上下文均为后端根目录。当前四份清单均从 `registry.home.arpa:5000/videoweb/` 拉取对应服务镜像。`vw_user` 使用 `v0.1.1`，其余三个服务使用 `v0.1.0`。同一服务的主容器和初始化容器使用相同版本。保留现有 `IfNotPresent` 策略，不加 `-trimpath`。
 
 在本目录被忽略的 `local/` 中准备：
 
-- 从 `01-secrets.example.yaml` 选取 MySQL、Redis、RabbitMQ 和 Elasticsearch 账号凭据的四份文档，填入实际值后保存为 `local/secrets.yaml`。下文从文件单独创建 ES TLS 和四个应用配置 Secret。
+- 从 `01-secrets.example.yaml` 选取 Nacos、MySQL、Redis、RabbitMQ 和 Elasticsearch 凭据的五份文档，填入实际值后保存为 `local/secrets.yaml`。下文从文件单独创建 ES TLS 和四个应用配置 Secret。
 - 将 `config/20-vw_user.example.yaml`、`config/21-vw_video.example.yaml`、`config/22-vw_gateway.example.yaml`、`config/23-async_service.example.yaml` 分别复制为 `local/vw_user.yaml`、`local/vw_video.yaml`、`local/vw_gateway.yaml`、`local/async_service.yaml`，替换全部 CHANGE_ME，填写最终 JWT、SMTP 与数据库密码。
 - 手动在 `vw-gateway-config` 的 `config.yaml` 中填写 SMTP 时，沿用示例的 `email:` 和缩进字段。
 - 准备 `local/tls.key`、`local/tls.crt`、`local/ca.crt`，不要提交私钥。
 
-项目专用 MySQL 地址为 `mysql.videoweb.svc.cluster.local:3306`，其 StatefulSet、两个 Service、初始化 ConfigMap 和 `mysql-auth` Secret 均位于 `videoweb`，不复用父目录多节点方案中的 MySQL。用户和视频服务连接该独立实例中的统一 `videoweb` 库，SQL 屏障表位于同一实例的 `dtm_barrier` 库；项目账号拥有两个库的授权。MySQL 应用密码仅用字母、数字、下划线或连字符。
+项目专用 MySQL 地址为 `mysql.videoweb.svc.cluster.local:3306`，其 StatefulSet、两个 Service、初始化 ConfigMap 和 `mysql-auth` Secret 均位于 `videoweb`，不复用父目录多节点方案中的 MySQL。用户和视频服务连接该独立实例中的统一 `videoweb` 库，SQL 屏障表位于同一实例的 `dtm_barrier` 库；项目账号拥有两个库的授权。DTM 协调器使用同一实例的独立 `dtm` 库及专用账号 `dtm`，密码来自 `mysql-auth/dtm-password`。MySQL 应用和 DTM 密码仅用字母、数字、下划线或连字符。
 
-Redis、Consul、DTM、Jaeger、Elasticsearch、Kibana 和可选 MongoDB 也都位于 `videoweb`，应用地址使用 `*.videoweb.svc.cluster.local`；RabbitMQ 原本就在 `videoweb`。Kratos 不会对 YAML 做环境变量替换。真实 `local/` 配置及集群中已有 Secret 不会因示例更新自动改变，部署前须核对地址与 Secret 所属命名空间；Kubernetes Secret 不能跨命名空间引用。
+Redis、Nacos、DTM、Jaeger、Elasticsearch、Kibana 和可选 MongoDB 也都位于 `videoweb`，应用地址使用 `*.videoweb.svc.cluster.local`；RabbitMQ 原本就在 `videoweb`。Kratos 不会对 YAML 做环境变量替换。真实 `local/` 配置及集群中已有 Secret 不会因示例更新自动改变，部署前须核对地址与 Secret 所属命名空间；Kubernetes Secret 不能跨命名空间引用。
 
 ES 证书由同一 CA 签发，使用未加密私钥，支持服务端及节点间 TLS；SAN 包含 localhost、elasticsearch、elasticsearch.videoweb.svc、elasticsearch.videoweb.svc.cluster.local 和 elasticsearch-0.elasticsearch-headless.videoweb.svc.cluster.local。不关闭证书校验；迁移命名空间后须签发包含新 SAN 的证书并更新 Secret，不可继续使用只覆盖旧命名空间 DNS 的证书。更详细的证书约束见父目录说明。
 
@@ -149,15 +149,17 @@ imagePullSecrets:
 
 ### 完整 Secret 填写模板
 
-[`01-secrets.example.yaml`](01-secrets.example.yaml) 列出了 9 个默认 Secret 和可选的 `mongodb-auth`。仓库中的示例只保存结构和占位符，四份 `config.yaml` 的内容维护在 `config/*.example.yaml`。
+[`01-secrets.example.yaml`](01-secrets.example.yaml) 列出了 10 个默认 Secret 和可选的 `mongodb-auth`。仓库中的示例只保存结构和占位符，四份 `config.yaml` 的内容维护在 `config/*.example.yaml`。
 
 也可以复制整份示例到被 Git 忽略的 `local/secrets.yaml`，默认省略 `mongodb-auth`，替换所有凭据占位符，再用 YAML 多行块填入 PEM 和配置文件的完整内容。共享凭据在各配置中填相同的值。创建命名空间后直接应用填写完成的文件，省去分文件方式的五条 `create secret generic` 命令。
 
-实际凭据和 TLS 私钥保存在 `local/`。创建 Secret 后，按首次启动流程初始化 MySQL 表结构，并通过 Kibana 初始化 Job 将密码同步给 ES 的 `kibana_system` 账号。
+实际凭据和 TLS 私钥保存在 `local/`。创建 Secret 后，按首次启动流程初始化 Nacos 用户、MySQL 表结构及 Kibana 后台账号。
+
+Nacos 固定使用 `nacos/nacos-server:v2.5.2` 的 standalone 模式，数据写入 `/home/nacos/data`。为 `nacos-auth` 准备独立随机的 `identity-key` 和 `identity-value`，用 `openssl rand -base64 32` 生成 `token`。应用的客户端账号和密码填写在各自 YAML 的 `registry.nacos` 中。 此方案在 `nacos-auth` 中一并保存要在控制台创建的客户端 `username` 和 `password`。
 
 ### 在 Linux 上生成 Secret
 
-从仓库根目录运行 `bash deploy/k8s/single-node/generate-secrets.sh --help` 查看支持的字段。脚本使用 Bash、GNU coreutils 和 OpenSSL。默认生成上述九份 Secret，将同一批 MySQL、Redis、RabbitMQ 密码填入依赖它们的应用配置，并生成 ES CA 和节点证书。生成网关配置时，默认需要填写实际 SMTP 主机、账号和密码，端口沿用模板的 465。
+从仓库根目录运行 `bash deploy/k8s/single-node/generate-secrets.sh --help` 查看支持的字段。脚本使用 Bash、GNU coreutils 和 OpenSSL。默认生成上述十份 Secret，将共享的 MySQL 应用、Redis、RabbitMQ 及 Nacos 凭据填入对应应用配置，另为 DTM 生成专用 MySQL 密码，并生成 ES CA 和节点证书。Nacos 客户端用户名默认为 `videoweb`，账号由操作者在 Nacos 控制台创建。生成网关配置时，默认需要填写实际 SMTP 主机、账号和密码，端口沿用模板的 465。
 
 ```bash
 read -r -p 'SMTP 主机: ' smtp_host
@@ -196,7 +198,7 @@ bash deploy/k8s/single-node/generate-secrets.sh \
 
 可重复使用 `--skip SECRET` 省略指定 Secret。如果中间件未列入模板或已通过 `--skip` 排除，仍需要它的业务配置可通过 `--set` 使用现有连接密码。
 
-选择此方式时，在目标集群创建 `videoweb` 命名空间后，可以直接应用生成的 YAML。然后按[首次启动](#首次启动)完成 MySQL 建表、Redis 槽分配和 ES 账号初始化。
+选择此方式时，在目标集群创建 `videoweb` 命名空间后，可以直接应用生成的 YAML。然后按[首次启动](#首次启动)完成 Nacos 账号、MySQL 表结构、Redis 槽和 ES 账号初始化。
 
 ## 异步注销重试服务
 
@@ -213,13 +215,13 @@ docker build --platform linux/amd64 -f async_service/Dockerfile -t "registry.hom
 
 对应部署文件分别为 `20-vw-user.yaml`、`21-vw-video.yaml`、`22-vw-gateway.yaml` 和 `23-async-service.yaml`。上面的 `<tag>` 按对应清单填写，构建后按需推送到私有仓库。升级时同步修改清单中的 `image`，包括用户、视频和网关初始化容器中的同名镜像。独立部署仍须满足基础设施与下游服务依赖，首次启动顺序见下文。
 
-`config/23-async_service.example.yaml` 使用集群内 Consul、RabbitMQ 和 Jaeger 地址，不连接 MySQL、Redis、MongoDB 或 ES。其 `rabbit` 与用户配置的 `data.rabbit` 及 `rabbitmq-auth` 必须使用相同账号、密码、vhost。已有用户配置 Secret 需补上 `data.rabbit` 并重启用户服务，才能发送注销重试消息。用户配置原有 RPC 超时为 120 秒，与消费者 `retry.rpc_timeout` 保持一致。
+`config/23-async_service.example.yaml` 使用集群内 Nacos、RabbitMQ 和 Jaeger 地址，不连接 MySQL、Redis、MongoDB 或 ES。其 `rabbit` 与用户配置的 `data.rabbit` 及 `rabbitmq-auth` 必须使用相同账号、密码、vhost。已有用户配置 Secret 需补上 `data.rabbit` 并重启用户服务，才能发送注销重试消息。用户配置原有 RPC 超时为 120 秒，与消费者 `retry.rpc_timeout` 保持一致。
 
 `23-async-service.yaml` 通过镜像的 `ENTRYPOINT` 启动 `/app/async_service`，并传入 `-conf /etc/videoweb/config.yaml`。
 
 默认最多同时等待或执行 500 条任务；从消息接收时刻开始按 64、128、256、512、1024 秒退避，自动重试最多 5 次。Direct 交换机 `retry_exchange`、队列 `retry_queue1` 和绑定键 `retry_queue` 由应用声明，无需手工预建。
 
-异步 Deployment 使用单副本 Recreate、非 root 用户、独立配置 Secret 和独立 local-path tmp PVC，不挂载媒体卷。既有网络策略通过 `part-of: videoweb` 标签允许访问 RabbitMQ、Consul 和用户 RPC，无需额外开放入站端口。没有 Service 或 TCP 探针；Pod Running/Ready 只代表容器状态，订阅和真实注销仍需另行验证。启动或消费出错会退出，Kubernetes 会重启容器。
+异步 Deployment 使用单副本 Recreate、非 root 用户、独立配置 Secret 和独立 local-path tmp PVC，不挂载媒体卷。既有网络策略通过 `part-of: videoweb` 标签允许访问 RabbitMQ、Nacos 和用户 RPC，无需额外开放入站端口。没有 Service 或 TCP 探针；Pod Running/Ready 只代表容器状态，订阅和真实注销仍需另行验证。启动或消费出错会退出，Kubernetes 会重启容器。
 
 停止进程会取消等待和 RPC，未确认消息交还 RabbitMQ；RabbitMQ 使用持久 PVC；节点磁盘丢失或消息未持久化仍需按消息服务语义和备份恢复，不能仅凭挂载 PVC 保证任务不丢失。当前没有自动补投或后台扫描恢复机制。
 
@@ -232,30 +234,38 @@ kubectl -n videoweb exec rabbitmq-0 -- rabbitmqctl list_queues -p video_web name
 
 ## 首次启动
 
-Kustomize 从 [`mysql-init/`](mysql-init/) 生成 `mysql-bootstrap`、`mysql-schema-sql` 两个 ConfigMap。按本节分阶段部署时，先创建它们，再应用 `10-mysql.yaml`。空数据目录首次启动时会建库、授权并导入业务表和 DTM 屏障表。详见 [MySQL 初始化说明](docs/MYSQL-INIT.md)。
+Kustomize 从 [`mysql-init/`](mysql-init/) 生成 `mysql-bootstrap`、`mysql-schema-sql` 两个 ConfigMap。按本节分阶段部署时，先创建它们，再应用 `10-mysql.yaml`。空数据目录首次启动时会建库、授权并导入业务表、DTM 协调表和 SQL 屏障表。详见 [MySQL 初始化说明](docs/MYSQL-INIT.md)。
 
 先准备基础设施：
 
 ```sh
 kubectl apply -f deploy/k8s/single-node/02-network-policy.yaml
-kubectl apply -f deploy/k8s/single-node/13-consul.yaml
+kubectl apply -f deploy/k8s/single-node/13-nacos.yaml
 kubectl apply -f deploy/k8s/single-node/15-jaeger.yaml
-kubectl apply -f deploy/k8s/single-node/14-dtm.yaml
-kubectl -n videoweb create configmap mysql-bootstrap --from-file=deploy/k8s/single-node/mysql-init/01-databases.sh --from-file=deploy/k8s/single-node/mysql-init/02-videoweb.sh --from-file=deploy/k8s/single-node/mysql-init/03-dtm-barrier.sh --dry-run=client -o yaml | kubectl apply -f -
-kubectl -n videoweb create configmap mysql-schema-sql --from-file=deploy/k8s/single-node/mysql-init/videoweb_init.sql --from-file=deploy/k8s/single-node/mysql-init/dtm_barrier_init.sql --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n videoweb create configmap mysql-bootstrap --from-file=deploy/k8s/single-node/mysql-init/01-databases.sh --from-file=deploy/k8s/single-node/mysql-init/02-videoweb.sh --from-file=deploy/k8s/single-node/mysql-init/03-dtm.sh --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n videoweb create configmap mysql-schema-sql --from-file=deploy/k8s/single-node/mysql-init/videoweb_init.sql --from-file=deploy/k8s/single-node/mysql-init/dtm_barrier_init.sql --from-file=deploy/k8s/single-node/mysql-init/dtm_init.sql --dry-run=client -o yaml | kubectl apply -f -
 kubectl apply -f deploy/k8s/single-node/10-mysql.yaml
 kubectl apply -f deploy/k8s/single-node/11-redis.yaml
 kubectl apply -f deploy/k8s/single-node/16-rabbitmq.yaml
 kubectl apply -f deploy/k8s/single-node/12-redis-init.yaml
 kubectl -n videoweb wait --for=condition=complete job/redis-single-init --timeout=900s
 kubectl -n videoweb rollout status statefulset/mysql --timeout=600s
-kubectl -n videoweb rollout status statefulset/consul --timeout=600s
+kubectl apply -f deploy/k8s/single-node/14-dtm.yaml
+kubectl -n videoweb rollout status statefulset/nacos --timeout=600s
 kubectl -n videoweb rollout status statefulset/dtm --timeout=600s
 ```
 
+Nacos 启动后，通过端口转发访问控制台。
+
+```sh
+kubectl -n videoweb port-forward svc/nacos 8848:8848
+```
+
+打开 `http://127.0.0.1:8848/nacos/`，初始化管理员密码并登录。创建业务客户端用户，为其分配 `public` 命名空间 `VIDEOWEB` 分组下的服务读写权限。客户端账号和密码须与各业务 YAML 的 `registry.nacos` 一致。
+
 Redis PING 只检查进程能否响应。首次部署须等待 `redis-single-init` 完成并确认槽就绪。该 Job 仅初始化新单成员节点，遇到旧多成员或部分槽状态会失败并等待人工处理。Job 已清理时，直接检查 Redis 的 `cluster info`，确认 `cluster_state:ok`、`cluster_slots_assigned:16384` 和 `cluster_size:1`。
 
-首次启动会创建 `videoweb`、`dtm_barrier` 和应用账号，然后导入业务表及 `dtm_barrier.barrier`。启动应用前检查建表结果，必要种子数据另行准备。初始化脚本仅对空数据目录生效，已有实例须单独核对库、账号授权和数据，增量迁移须依照数据库当前版本执行。
+DTM 启动前会用专用账号确认 `dtm` 的三个协调表可读。MySQL 镜像只对空数据目录执行首次初始化。如果 MySQL 已初始化且尚未创建 `dtm` 库或账号，按 [MySQL 初始化说明](docs/MYSQL-INIT.md) 补齐，再启动 DTM。业务服务启动前核对建表结果并准备所需种子数据。
 
 应用 `10-mysql.yaml` 会在 `videoweb` 新建独立实例，不会移动、复用或删除 `infrastructure` 中的实例和数据。导入 schema、检查账号或后续排障时均以 `videoweb/mysql-0` 为目标。本方案使用 `mysql-data` local-path PVC，同节点 Pod 重建复用数据库；节点故障、PVC 删除和一致性恢复按存储与备份说明处理。
 
@@ -293,7 +303,7 @@ kubectl -n videoweb rollout status deployment/async-service --timeout=600s
 kubectl -n videoweb port-forward service/vw-gateway 8001:8001
 ```
 
-应用固定 Consul ID，保持单副本 Recreate；DTM 通过 discovery:///dtm 发现，CONSUL_HTTP_ADDR 指向 `videoweb` 中的 Consul。项目基础设施与业务 Pod 由 NetworkPolicy 按项目标签控制入站。基础设施和业务 Service 使用 ClusterIP，外部流量通过 Nginx NodePort 进入。TCP Ready 不等于业务成功，需要另行联调注册登录、上传、播放和 Saga。
+业务 Deployment 使用单副本 Recreate。业务 RPC 通过 Nacos Naming 发现实例。网关向 `dtm.videoweb.svc.cluster.local:36790` 提交 Saga，DTM 通过 `vw-user` 和 `vw-video` 的 Kubernetes Service DNS 执行分支与补偿。应用启动时加载本地 YAML。部署后检查 Nacos 中的健康实例，并联调注册登录、上传、播放和 Saga。
 
 ## 前端部署
 
@@ -317,9 +327,9 @@ kubectl -n videoweb port-forward service/vw-frontend 8080:80
 
 同一 local-path PVC 绑定保留时，镜像升级或 rollout restart 后继续使用原节点卷，不重新创建业务表、不清空 Redis 槽、不自动重置账号密码。初始化脚本仍只对空数据目录生效；不要因为 Pod 重建就无条件重跑初始化 Job。
 
-- MySQL、Redis、Consul、DTM、RabbitMQ、ES 和媒体数据优先复用原 PVC。Consul 注册仍要核查，Redis 仍需确认 cluster_state；挂载成功不等于业务就绪。
+- MySQL（含 DTM 协调库）、Redis、Nacos、RabbitMQ、ES 和媒体数据优先复用各自的 PVC。Nacos 客户端账号和实例注册仍要核查，Redis 仍需确认 cluster_state；挂载成功不等于业务就绪。
 - 节点磁盘丢失、误删 PVC 或需要迁移节点时，使用现有 VolSync/restic 备份恢复到新 PVC，按 [STORAGE.md](docs/STORAGE.md) 核对应用一致性与权限。备份的恢复点决定可恢复范围，不提供零丢失或自动故障转移保证。
-- 空 PVC 全新启动：导入 schema/barrier，初始化单节点 Redis 槽，可选 MongoDB 初始化 rs0，设置 Kibana 账号；已有恢复数据按各服务恢复步骤核验，不能 reset/reconfig/清库。
+- 空 PVC 全新启动：导入业务、屏障和 DTM 协调表，初始化单节点 Redis 槽，可选 MongoDB 初始化 rs0，设置 Kibana 账号；已有恢复数据按各服务恢复步骤核验，不能 reset/reconfig/清库。
 - Jaeger 内存 trace 不在 PVC 中；`/tmp` 和网关下载临时文件无需与业务媒体一同恢复。恢复媒体时保持数据库路径与文件目录一致。
 
 PVC/PV 和备份仓库都不随一次部署自动清理。尤其避免对含 PVC 的清单执行整体 `kubectl delete -f` 或 `delete -k` 作为“重启”。

@@ -1,5 +1,4 @@
-# 单实例 boltdb 使用独立 local-path PVC；由网关注册到项目 Consul，回调必须能访问 Pod 网络。
-# 数据使用本清单声明的 local-path PVC；Pod 重建不清空，节点故障仍需 VolSync/restic 恢复。
+# 单实例 DTM 使用 videoweb 中的 MySQL 存储协调状态，通过 Kubernetes Service 接收事务。
 apiVersion: "v1"
 kind: "Service"
 metadata:
@@ -82,23 +81,52 @@ spec:
                     operator: In
                     values: ["true"]
       terminationGracePeriodSeconds: 60
-      volumes:
-        -
-          name: "data"
-          # 独立 local-path PVC；Pod 重建继续挂载原卷，绑定节点故障需恢复备份。
-          persistentVolumeClaim:
-            claimName: "dtm-data"
+      initContainers:
+        - name: "wait-for-dtm-mysql"
+          image: "mysql:8.0.42"
+          env:
+            - name: "MYSQL_PWD"
+              valueFrom:
+                secretKeyRef:
+                  name: "mysql-auth"
+                  key: "dtm-password"
+          # 用 DTM 账号验证三个协调表可读，支持与 MySQL 同批应用清单。
+          command:
+            - "sh"
+            - "-ec"
+            - |
+              for attempt in $(seq 1 60); do
+                if mysql --protocol=TCP --connect-timeout=3 \
+                  --host=mysql.videoweb.svc.cluster.local --port=3306 \
+                  --user=dtm --database=dtm \
+                  --execute='SELECT 1 FROM trans_global LIMIT 0; SELECT 1 FROM trans_branch_op LIMIT 0; SELECT 1 FROM kv LIMIT 0;' >/dev/null; then
+                  exit 0
+                fi
+                sleep 5
+              done
+              echo 'DTM MySQL schema or credentials are not ready' >&2
+              exit 1
+          resources:
+            requests: {cpu: "25m", memory: "32Mi"}
+            limits: {cpu: "200m", memory: "128Mi"}
       containers:
         -
           name: "dtm"
           imagePullPolicy: "IfNotPresent"
           image: "yedf/dtm:1.19.0"
-          workingDir: "/var/lib/dtm"
           env:
-            -
-              # 选择 DTM 事务状态存储后端；boltdb 使用本地文件，数据保留取决于数据卷的生命周期。
-              name: "STORE_DRIVER"
-              value: "boltdb"
+            # DTM 1.19.0 在启动时以 INFO 记录完整配置，包含 Store.Password。
+            - {name: "LOG_LEVEL", value: "warn"}
+            - {name: "STORE_DRIVER", value: "mysql"}
+            - {name: "STORE_HOST", value: "mysql.videoweb.svc.cluster.local"}
+            - {name: "STORE_PORT", value: "3306"}
+            - {name: "STORE_DB", value: "dtm"}
+            - {name: "STORE_USER", value: "dtm"}
+            - name: "STORE_PASSWORD"
+              valueFrom:
+                secretKeyRef:
+                  name: "mysql-auth"
+                  key: "dtm-password"
           # 仅声明容器端口名称/协议，供 Service 和探针引用；不会让进程自动监听，也不发布宿主机端口。
           ports:
             -
@@ -114,7 +142,7 @@ spec:
             limits:
               cpu: "500m"
               memory: "256Mi"
-          # 只等待 DTM gRPC 监听，不验证事务回调或 barrier 数据库。
+          # initContainer 验证协调表，探针等待 DTM gRPC 开始监听。
           # startup 成功前不执行 readiness/liveness；连续失败达到 failureThreshold 后重启容器。
           # periodSeconds 是间隔秒数，timeoutSeconds 是单次超时秒数，failureThreshold 是连续失败次数。
           startupProbe:
@@ -123,7 +151,7 @@ spec:
             periodSeconds: 10
             timeoutSeconds: 3
             failureThreshold: 60
-          # gRPC 端口可连接不等于 Saga 回调、Consul 发现和补偿操作已经联调成功。
+          # gRPC 端口可连接不等于 Saga 回调及补偿操作已经联调成功。
           # 失败只标记 Pod 未就绪，不重启容器；普通 Service 会按就绪状态选择后端。
           readinessProbe:
             tcpSocket:
@@ -131,41 +159,13 @@ spec:
             periodSeconds: 10
             timeoutSeconds: 3
             failureThreshold: 6
-          # 只检查 DTM gRPC 监听，不能自动补回已经丢失的事务状态。
-          # 连续失败达到阈值才重启容器，不等于删除或重建 Pod；数据是否保留仍由挂载卷决定。
+          # 连续失败达到阈值后重启容器，协调状态由 MySQL 持久化。
           livenessProbe:
             tcpSocket:
               port: "grpc"
             periodSeconds: 10
             timeoutSeconds: 3
             failureThreshold: 6
-          volumeMounts:
-            -
-              name: "data"
-              # DTM 本地事务状态目录；丢失未完成事务时，不能承诺自动补偿恢复。
-              mountPath: "/var/lib/dtm"
-  # Headless Service 提供稳定 DNS/身份，数据由独立 PVC 保留；不能自动跨节点迁移。
+  # Headless Service 为 StatefulSet 提供稳定的 Pod 身份。
   serviceName: "dtm-headless"
   podManagementPolicy: "Parallel"
-
----
-# dtm-data：由集群已有 local-path StorageClass 动态制备，不创建或修改 StorageClass。
-# ReadWriteOnce 表示同一节点读写；首次绑定遵循现有 StorageClass 的绑定策略。
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: dtm-data
-  namespace: videoweb
-  labels:
-    app.kubernetes.io/name: dtm
-    app.kubernetes.io/part-of: videoweb
-    # 备份范围提示，不会单独触发 VolSync；scratch/credential 通常不纳入业务备份。
-    videoweb.io/backup-scope: data
-spec:
-  storageClassName: local-path
-  accessModes: [ReadWriteOnce]
-  volumeMode: Filesystem
-  resources:
-    requests:
-      # 容量请求；local-path 是否限制实际用量取决于 provisioner/底层文件系统。
-      storage: 1Gi
