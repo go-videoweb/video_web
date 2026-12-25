@@ -105,8 +105,6 @@ MySQL 和 RabbitMQ 直接以各自镜像内的 UID/GID `999:999` 启动，避开
 
 ## 准备镜像和凭据
 
-只改 Go 代码时，可以用[二进制替换补丁](binary-override/README.md)测试单个后端服务，直接复用已部署镜像和配置。
-
 先检查目标 context、工作节点架构/磁盘和已有同名资源。镜像分别使用 `vw_user/Dockerfile`、`vw_video/Dockerfile`、`vw_gateway/Dockerfile` 和 `async_service/Dockerfile`，构建上下文均为后端根目录。当前四份清单均从 `registry.home.arpa:5000/videoweb/` 拉取对应服务镜像。`vw_user` 使用 `v0.1.1`，其余三个服务使用 `v0.1.0`。同一服务的主容器和初始化容器使用相同版本。保留现有 `IfNotPresent` 策略，不加 `-trimpath`。
 
 在本目录被忽略的 `local/` 中准备：
@@ -231,6 +229,27 @@ kubectl -n videoweb exec rabbitmq-0 -- rabbitmqctl list_queues -p video_web name
 ```
 
 用户和视频配置已统一使用 `videoweb`，并移除旧 MongoDB 字段；Redis 保留当前代码需要的 Cluster 协议。分享用的 `service.public_site_origin` 按用户要求暂未补充，分享功能仍需后续配置实际前端地址。
+
+## 使用自定义二进制测试后端服务
+
+只改 Go 代码时，可在 `20-vw-user.yaml`、`21-vw-video.yaml`、`22-vw-gateway.yaml` 或 `23-async-service.yaml` 中启用 `volumeMounts` 下的测试挂载。三个 VW 服务的执行路径为 `/app/service`，异步服务为 `/app/async_service`。保留注释时，容器执行镜像自带的二进制。
+
+先把与节点架构匹配的 Linux 二进制上传到对应服务的 `tmp` PVC。构建时沿用 Dockerfile 的 `/workspace` 源码路径，以便服务定位媒体目录。以下以 `vw-user` 为例，从仓库根目录用 Bash 执行。Git Bash 下先设置 `export MSYS2_ARG_CONV_EXCL='*'`。
+
+```bash
+kubectl -n videoweb exec -i deployment/vw-user -c vw-user -- sh -ec '
+  dir=/tmp/.videoweb-dev
+  mkdir -p "$dir"
+  staged=$(mktemp "$dir/main.XXXXXX")
+  cat > "$staged"
+  chmod 0700 "$staged"
+  mv -fT "$staged" "$dir/main"
+' < ./main
+```
+
+测试 `async-service` 时，上传命令中的 Deployment 和容器名都使用 `async-service`，二进制从 `async_service/cmd/async_service` 构建。
+
+上传成功后，取消对应清单中挂载执行路径的四行注释，再应用该清单。以 `vw-user` 为例，运行 `kubectl apply -f deploy/k8s/single-node/20-vw-user.yaml`。恢复镜像内的版本时，把这四行重新注释并再次应用清单。已启用挂载时，后续每次上传只需执行 `kubectl -n videoweb rollout restart deployment/vw-user`，让新 Pod 重新挂载文件。测试其他服务时替换 Deployment 名称。
 
 ## 首次启动
 

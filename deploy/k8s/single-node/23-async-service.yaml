@@ -66,6 +66,11 @@ spec:
               readOnly: true
             - name: tmp
               mountPath: /tmp
+            # 测试时先上传可执行文件到 /tmp/.videoweb-dev/main，再取消下面四行的注释。
+            # - name: tmp
+            #   mountPath: /app/async_service
+            #   subPath: .videoweb-dev/main
+            #   readOnly: true
       volumes:
         - name: config
           secret:
