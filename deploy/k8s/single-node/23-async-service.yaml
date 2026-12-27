@@ -103,6 +103,17 @@ spec:
           # 由镜像的 ENTRYPOINT 启动 /app/async_service。
           args: ["-conf", "/etc/videoweb/config.yaml"]
           env:
+            # 配置中心引导参数独立于 -conf 文件，远程可用时无需打开回退配置。
+            - {name: VIDEOWEB_CONFIG_MODE, value: nacos}
+            - {name: NACOS_CONFIG_ADDRESS, value: "nacos.videoweb.svc.cluster.local:8848"}
+            - {name: NACOS_CONFIG_NAMESPACE_ID, value: public}
+            - {name: NACOS_CONFIG_GROUP, value: VIDEOWEB_CONFIG}
+            - {name: NACOS_CONFIG_DATA_ID, value: async_service.yaml}
+            - {name: NACOS_CONFIG_TIMEOUT, value: "5s"}
+            - name: NACOS_USERNAME
+              valueFrom: {secretKeyRef: {name: nacos-auth, key: username}}
+            - name: NACOS_PASSWORD
+              valueFrom: {secretKeyRef: {name: nacos-auth, key: password}}
             - name: GOMEMLIMIT
               value: 256MiB
             - name: GOMAXPROCS

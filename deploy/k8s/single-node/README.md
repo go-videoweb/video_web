@@ -259,7 +259,7 @@ kubectl -n videoweb exec -i deployment/vw-user -c vw-user -- sh -ec '
 kubectl apply -k deploy/k8s/single-node
 ~~~
 
-Nacos 启动后，`nacos-config-init` 等待 HTTP 就绪并初始化四份配置。用户、视频、网关和异步服务的 Deployment 清单均直接声明了 `wait-for-nacos-config` 初始化容器。四个 Deployment 可以同时创建，只有初始化 Job 的 `Complete=True` 才允许启动后端主容器。其余依赖仍由各自的启动检查和重试处理。应用通过挂载的本地 YAML 启动。
+Nacos 启动后，`nacos-config-init` 等待 HTTP 就绪并初始化四份配置。用户、视频、网关和异步服务的 Deployment 清单均直接声明了 `wait-for-nacos-config` 初始化容器。四个 Deployment 可以同时创建，只有初始化 Job 的 `Complete=True` 才允许启动后端主容器。其余依赖仍由各自的启动检查和重试处理。业务程序通过引导环境变量读取 Nacos 中的完整 YAML，并在 Nacos 明确缺失或暂时不可用时回退挂载的本地文件。
 
 等待容器通过 [只读权限](13-nacos-wait.yaml) 查询指定 Job，使用单独挂载的短期令牌。Job 完成记录保留，供 Pod 重建时检查。初始化失败时检查下方日志，修复后删除失败的 Job 并重新应用 Kustomization。等待容器会重试。旧环境若已有带一小时 TTL 的 Job，先确认现有业务配置和旧 Job 状态，避免旧记录被清理后阻塞新的 Pod。
 
@@ -303,7 +303,7 @@ kubectl -n videoweb wait --for=condition=complete job/nacos-config-init --timeou
 
 `nacos-config-init` 使用 `python:3.12-alpine` 自带的标准库。它先尝试登录，仅当账号为 `nacos` 且服务端明确要求初始化时才设置管理员密码。已有集群若使用单独客户端，先确认该账号可在 `public` 的 `VIDEOWEB_CONFIG` 分组读写配置，并保留原 `VIDEOWEB` 分组的服务注册发现权限。
 
-Job 将 `vw-user-config`、`vw-video-config`、`vw-gateway-config`、`async-service-config` 的 `config.yaml` 分别发布为 `vw_user.yaml`、`vw_video.yaml`、`vw_gateway.yaml` 和 `async_service.yaml`。远程 YAML 的 `schema_version` 与 `revision` 初始为 1，`config` 包含完整应用配置及敏感值。只输出 Data ID 和结果。
+Job 将 `vw-user-config`、`vw-video-config`、`vw-gateway-config`、`async-service-config` 的 `config.yaml` 分别发布为 `vw_user.yaml`、`vw_video.yaml`、`vw_gateway.yaml` 和 `async_service.yaml`。远程 YAML 的 `schema_version` 与 `revision` 初始为 1，`config` 包含完整应用配置及敏感值。只输出 Data ID 和结果。业务进程启动时优先读取对应 Data ID，挂载的本地 YAML 仅在 Nacos 明确缺失或暂时不可用时回退。
 
 首次发布期间暂停其他发布者，查询和写入是两个请求。Job 只在 Nacos 明确返回配置缺失时创建并回读核对。已有内容保留，内容有差异时日志会标记。Job 不持续同步 Secret。部分失败后可在确认旧 Job 已停止后删除该 Job 并重新应用初始化清单，已有 Data ID 会跳过。普通 Nacos 重启复用 PVC，已完成的 Job 不会自动重跑。
 
@@ -357,7 +357,7 @@ kubectl -n videoweb port-forward svc/nacos 8848:8848
 kubectl -n videoweb port-forward service/vw-gateway 8001:8001
 ~~~
 
-业务 Deployment 使用单副本 Recreate。业务 RPC 通过 Nacos Naming 发现实例。网关向 `dtm.videoweb.svc.cluster.local:36790` 提交 Saga，DTM 通过 `vw-user` 和 `vw-video` 的 Kubernetes Service DNS 执行分支与补偿。应用启动时加载挂载的本地 YAML。部署后检查 Nacos 中的健康实例，并联调注册登录、上传、播放和 Saga。
+业务 Deployment 使用单副本 Recreate。业务 RPC 通过 Nacos Naming 发现实例。网关向 `dtm.videoweb.svc.cluster.local:36790` 提交 Saga，DTM 通过 `vw-user` 和 `vw-video` 的 Kubernetes Service DNS 执行分支与补偿。应用启动时优先加载 Nacos 中的对应 Data ID，挂载的 Secret 配置用于明确缺失或暂时不可用时的本地回退。部署后检查 Nacos 中的健康实例，并联调注册登录、上传、播放和 Saga。
 
 ## 前端部署
 

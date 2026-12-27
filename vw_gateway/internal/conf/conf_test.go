@@ -11,16 +11,13 @@ import (
 func TestServiceConfigFields(t *testing.T) {
 	descriptor := (&Service{}).ProtoReflect().Descriptor()
 	fields := descriptor.Fields()
-	if fields.Len() != 2 {
-		t.Fatalf("expected only user and video service config, got %d fields", fields.Len())
-	}
-	for name, number := range map[string]int{"user": 1, "video": 2} {
+	for name, number := range map[string]int{"user": 1, "video": 2, "public_site_origin": 3} {
 		field := fields.ByNumber(protoreflect.FieldNumber(number))
 		if field == nil || string(field.Name()) != name {
 			t.Errorf("field %d must remain %s", number, name)
 		}
 	}
-	if fields.ByNumber(3) != nil || fields.ByName("comment") != nil {
+	if fields.ByName("comment") != nil {
 		t.Fatal("retired comment service field must remain absent")
 	}
 	if descriptor.ReservedRanges().Len() != 0 || descriptor.ReservedNames().Len() != 0 {

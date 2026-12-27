@@ -9,12 +9,11 @@ import (
 	"vw_user/internal/conf"
 
 	"github.com/go-kratos/kratos/v2"
-	"github.com/go-kratos/kratos/v2/config"
-	"github.com/go-kratos/kratos/v2/config/file"
 	"github.com/go-kratos/kratos/v2/log"
 	"github.com/go-kratos/kratos/v2/middleware/tracing"
 	"github.com/go-kratos/kratos/v2/transport/grpc"
 	_ "go.uber.org/automaxprocs"
+	"util/remoteconfig"
 )
 
 // go build -ldflags "-X main.Version=x.y.z"
@@ -58,21 +57,13 @@ func main() {
 		"trace.id", tracing.TraceID(),
 		"span.id", tracing.SpanID(),
 	)
-	c := config.New(
-		config.WithSource(
-			file.NewSource(flagconf),
-		),
-	)
-	defer c.Close()
-
-	if err := c.Load(); err != nil {
-		panic(err)
-	}
-
+	// 完整配置先于依赖装配，运行期刷新只发布新快照。
 	var bc conf.Bootstrap
-	if err := c.Scan(&bc); err != nil {
+	configs, err := remoteconfig.Open("vw_user", flagconf, logger, &bc, conf.Validate)
+	if err != nil {
 		panic(err)
 	}
+	defer configs.Close()
 
 	if err := monitor.SetTracerProvider(bc.Trace.Endpoint, Name); err != nil {
 		panic(err)

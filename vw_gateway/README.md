@@ -29,7 +29,7 @@ VideoWeb 面向前端的 HTTP API 入口，基于 go-kratos，通过 Nacos Namin
 
 使用 Go 1.25 或更高版本。四个服务的 Docker 构建镜像统一为 `golang:1.25-bookworm`，各模块的 `go.mod` 已声明 `go 1.25.0`。保留后端仓库的兄弟模块布局，供本地 `replace` 解析公共工具和服务协议。
 
-当前从本地文件加载配置，Nacos Naming 用于服务注册和发现。配置中心读取与热更新留在后续批次。真实密码保存在被忽略的本机配置或 Kubernetes Secret 中，YAML 占位符不会自动展开。
+默认从本地文件读取配置。设置 `VIDEOWEB_CONFIG_MODE=nacos` 后，启动时按 `NACOS_CONFIG_*` 和 `NACOS_USERNAME`、`NACOS_PASSWORD` 读取 `vw_gateway.yaml` 的完整远程配置，只有明确缺失或暂时不可用时才回退本地文件。远程更新会校验完整配置和 `revision`，同版本允许更新字段，低版本保留当前有效快照。需要重启的字段会记录为待重启项，进程不会重建数据库或 RPC 依赖。Nacos 同时用于服务注册和发现。真实密码保存在被忽略的本机配置或 Kubernetes Secret 中，YAML 占位符不会自动展开。
 
 依赖 Redis Cluster、Nacos、用户与视频服务、DTM 及配置的 Jaeger 追踪端点。邮件验证码需正确的 SMTP 参数。JWT 签发与会话校验使用配置的密钥和 Redis 登录态。
 

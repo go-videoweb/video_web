@@ -4,7 +4,7 @@
 
 ## 启动
 
-从本模块目录复制 `configs/config-demo.yaml` 为本机配置，设置 Nacos 与 RabbitMQ 的实际地址和凭据。Nacos 的 namespace ID 和 group 应与用户服务一致。建议将实际运行配置放在被忽略的 `configs/config.yaml`，用明确文件路径启动，避免同时加载示例和本机配置：
+从本模块目录复制 `configs/config-demo.yaml` 为本机配置，设置 Nacos 与 RabbitMQ 的实际地址和凭据。默认从本地文件读取配置。设置 `VIDEOWEB_CONFIG_MODE=nacos` 后，启动时按 `NACOS_CONFIG_*` 和 `NACOS_USERNAME`、`NACOS_PASSWORD` 读取 `async_service.yaml` 的完整远程配置，只有明确缺失或暂时不可用时才回退本地文件。远程更新会校验完整配置和 `revision`，同版本允许更新字段，低版本保留当前有效快照。需要重启的字段会记录为待重启项，进程不会重建 RabbitMQ 或用户 RPC 连接。Nacos 的 namespace ID 和 group 应与用户服务一致。建议将实际运行配置放在被忽略的 `configs/config.yaml`，用明确文件路径启动，避免同时加载示例和本机配置：
 
 ```sh
 go run ./cmd/async_service -conf ./configs/config.yaml

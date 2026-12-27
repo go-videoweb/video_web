@@ -5,8 +5,6 @@ import (
 	"os"
 
 	"github.com/go-kratos/kratos/v2"
-	"github.com/go-kratos/kratos/v2/config"
-	"github.com/go-kratos/kratos/v2/config/file"
 	"github.com/go-kratos/kratos/v2/log"
 	"github.com/go-kratos/kratos/v2/middleware/tracing"
 	"github.com/go-kratos/kratos/v2/registry"
@@ -14,6 +12,7 @@ import (
 	"github.com/go-kratos/kratos/v2/transport/http"
 	_ "go.uber.org/automaxprocs"
 	"util/monitor"
+	"util/remoteconfig"
 	"vw_gateway/internal/conf"
 )
 
@@ -59,21 +58,13 @@ func main() {
 		"trace.id", tracing.TraceID(),
 		"span.id", tracing.SpanID(),
 	)
-	c := config.New(
-		config.WithSource(
-			file.NewSource(flagconf),
-		),
-	)
-	defer c.Close()
-
-	if err := c.Load(); err != nil {
-		panic(err)
-	}
-
+	// 完整配置先于依赖装配，运行期刷新只发布新快照。
 	var bc conf.Bootstrap
-	if err := c.Scan(&bc); err != nil {
+	configs, err := remoteconfig.Open("vw_gateway", flagconf, logger, &bc, conf.Validate)
+	if err != nil {
 		panic(err)
 	}
+	defer configs.Close()
 
 	// 配置jaeger链路追踪服务
 	if err := monitor.SetTracerProvider(bc.Trace.Endpoint, Name); err != nil {
