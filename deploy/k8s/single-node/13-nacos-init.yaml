@@ -1,0 +1,199 @@
+# 在 Nacos 可用后执行一次。首次发布期间暂停其他写入者，避免查询与发布之间发生并发编辑。
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nacos-config-init
+  namespace: videoweb
+spec:
+  completions: 1
+  parallelism: 1
+  backoffLimit: 6
+  activeDeadlineSeconds: 600
+  # 四个业务 Pod 重建时仍需查询 Complete，保留完成记录。
+  podFailurePolicy:
+    rules:
+      # 凭据、输入或 API 契约异常时停止，网络异常交由 Job 退避重试。
+      - action: FailJob
+        onExitCodes:
+          operator: In
+          values: [2]
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: nacos-config-init
+        app.kubernetes.io/part-of: videoweb
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      nodeSelector:
+        workload: heavy
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference:
+                matchExpressions:
+                  - key: videoweb.io/preferred-worker
+                    operator: In
+                    values: ["true"]
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: publish-config
+          image: python:3.12-alpine
+          imagePullPolicy: IfNotPresent
+          command: ["python3", "-I", "-B", "-u", "-c"]
+          args:
+            - |
+              import json
+              import os
+              import textwrap
+              import time
+              from http.client import HTTPConnection, HTTPException
+              from pathlib import Path
+              from urllib.parse import urlencode
+
+              GROUP = "VIDEOWEB_CONFIG"
+              CONFIG_API = "/v2/cs/config"
+              AUTH_API = "/v1/auth/users"
+              SERVICES = ("vw_user", "vw_video", "vw_gateway", "async_service")
+
+
+              def fail(reason):
+                  # 接口响应可能包含密码、令牌或整份配置，只输出固定诊断。
+                  print(reason, flush=True)
+                  raise SystemExit(2)
+
+
+              def request(path, query=None, form=None):
+                  # 直连集群内 Service，不经环境代理，也不跟随重定向。
+                  conn = HTTPConnection("nacos.videoweb.svc.cluster.local", 8848, timeout=10)
+                  try:
+                      url = "/nacos" + path
+                      if query:
+                          url += "?" + urlencode(query)
+                      body = None if form is None else urlencode(form)
+                      headers = {"Content-Type": "application/x-www-form-urlencoded"}
+                      conn.request("GET" if form is None else "POST", url, body, headers)
+                      response = conn.getresponse()
+                      if response.status >= 500 or response.status in (408, 429):
+                          raise OSError("Nacos 暂时不可用")
+                      try:
+                          result = json.loads(response.read())
+                      except ValueError:
+                          result = None
+                      return response.status, result
+                  finally:
+                      conn.close()
+
+
+              def login():
+                  # 已有管理员时直接登录。仅在服务端明确要求初始化时设置一次密码。
+                  credentials = {"username": os.environ["NACOS_USERNAME"], "password": os.environ["NACOS_PASSWORD"]}
+                  if any(not value.strip() or "CHANGE_ME_" in value for value in credentials.values()):
+                      fail("请检查 nacos-auth 的账号和密码")
+                  status, result = request(AUTH_API + "/login", form=credentials)
+                  if status in (401, 403) and credentials["username"] == "nacos":
+                      state_status, state = request("/v1/console/server/state")
+                      if state_status != 200 or not isinstance(state, dict):
+                          fail("无法确认管理员初始化状态")
+                      if str(state.get("auth_admin_request")).lower() != "true":
+                          fail("已有管理员或无法确认首次初始化，请核对 nacos-auth")
+                      status, result = request(AUTH_API + "/admin", form={"password": credentials["password"]})
+                      if status != 200 or not isinstance(result, dict) or result.get("username") != "nacos":
+                          fail("管理员初始化失败，请检查 Nacos 状态")
+                      status, result = request(AUTH_API + "/login", form=credentials)
+                  if status != 200 or not isinstance(result, dict) or not result.get("accessToken"):
+                      fail("Nacos 登录失败，请核对账号及服务状态")
+                  return result["accessToken"]
+
+
+              def read_config(params):
+                  # 仅 Nacos 明确报告资源缺失时创建。空正文、拒绝访问、代理 404 都不能触发写入。
+                  status, result = request(CONFIG_API, params)
+                  if status == 404 and isinstance(result, dict) and result.get("code") == 20004:
+                      return None
+                  if status != 200 or not isinstance(result, dict) or result.get("code") != 0:
+                      fail("配置查询失败，请核对接口和权限")
+                  content = result.get("data")
+                  if not isinstance(content, str) or not content.strip():
+                      fail("远程配置为空或响应异常，停止初始化")
+                  return content
+
+
+              def main():
+                  # 先检查全部挂载文件，完整保留原有 YAML 的缩进和字符串转义。
+                  documents = {}
+                  for service in SERVICES:
+                      name = service + ".yaml"
+                      content = Path("/configs", service, "config.yaml").read_text(encoding="utf-8-sig")
+                      if not content.strip() or "CHANGE_ME_" in content or "\x00" in content:
+                          fail(name + " 为空、包含占位符或无效字符")
+                      documents[name] = "schema_version: 1\nrevision: 1\nconfig:\n" + textwrap.indent(content, "  ")
+
+                  # 同批 apply 时 DNS、Service 和 Nacos 的 HTTP 接口可能尚未就绪。
+                  print("等待 Nacos 就绪")
+                  while True:
+                      try:
+                          status, _ = request("/v1/console/health/readiness")
+                          if status == 200:
+                              break
+                      except (OSError, HTTPException):
+                          pass
+                      time.sleep(5)
+
+                  token = login()
+                  for name, content in documents.items():
+                      # 默认 public 空间省略 namespaceId，配置分组与 Naming 分开。
+                      params = {"dataId": name, "group": GROUP, "accessToken": token}
+                      current = read_config(params)
+                      if current is not None:
+                          print(name, "已存在，跳过" if current == content else "已有不同内容，保留远程版本")
+                          continue
+                      status, result = request(CONFIG_API, params, {"type": "yaml", "content": content})
+                      if status != 200 or not isinstance(result, dict) or result.get("code") != 0 or result.get("data") is not True:
+                          fail(name + " 发布失败")
+                      if read_config(params) != content:
+                          fail(name + " 回读内容不一致，请核对远程版本")
+                      print(name, "已创建并回读确认")
+
+
+              try:
+                  main()
+              except (OSError, HTTPException):
+                  print("Nacos 请求或文件读取失败，等待 Job 重试")
+                  raise SystemExit(1)
+              except Exception:
+                  fail("初始化异常，请检查配置格式及接口返回类型")
+          env:
+            - name: NACOS_USERNAME
+              valueFrom: {secretKeyRef: {name: nacos-auth, key: username}}
+            - name: NACOS_PASSWORD
+              valueFrom: {secretKeyRef: {name: nacos-auth, key: password}}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests: {cpu: 25m, memory: 32Mi}
+            limits: {cpu: 200m, memory: 96Mi}
+          volumeMounts:
+            - {name: user, mountPath: /configs/vw_user, readOnly: true}
+            - {name: video, mountPath: /configs/vw_video, readOnly: true}
+            - {name: gateway, mountPath: /configs/vw_gateway, readOnly: true}
+            - {name: async, mountPath: /configs/async_service, readOnly: true}
+      volumes:
+        - name: user
+          secret: {secretName: vw-user-config, defaultMode: 0440, items: [{key: config.yaml, path: config.yaml}]}
+        - name: video
+          secret: {secretName: vw-video-config, defaultMode: 0440, items: [{key: config.yaml, path: config.yaml}]}
+        - name: gateway
+          secret: {secretName: vw-gateway-config, defaultMode: 0440, items: [{key: config.yaml, path: config.yaml}]}
+        - name: async
+          secret: {secretName: async-service-config, defaultMode: 0440, items: [{key: config.yaml, path: config.yaml}]}

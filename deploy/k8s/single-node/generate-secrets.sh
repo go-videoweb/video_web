@@ -88,6 +88,7 @@ show_help() {
         '用法：bash generate-secrets.sh [--dry-run] [--input-file FILE] [--config-dir DIR]' \
         '                            [--skip SECRET] [--skip-smtp] [--set SECRET/KEY=VALUE] [--output-dir DIR]' \
         '默认生成十份 Secret。生成网关配置时须提供 SMTP 参数，也可以用 --skip-smtp 保留待填写的邮件配置。' \
+        'Nacos 账号和密码均默认为 nacos，可通过 --set nacos-auth/username=... 和 --set nacos-auth/password=... 覆盖。' \
         '--input-file 默认使用脚本目录的 01-secrets.example.yaml，可指定同格式的占位模板。MongoDB 示例不参与生成。' \
         '--config-dir 默认使用脚本同级的 config/。指定其他目录时，服务模板文件名保持一致。' \
         '可重复使用 --skip 和 --set。跳过中间件后，仍依赖它的应用配置需要显式提供已有密码。' \
@@ -388,8 +389,8 @@ show_preview() {
                 action='随机生成'
                 if [[ ${supplied[$key]+set} ]]; then
                     action='使用指定值'
-                elif [[ $key == nacos-auth/username ]]; then
-                    action='默认值 videoweb'
+                elif [[ $key == nacos-auth/username || $key == nacos-auth/password ]]; then
+                    action='使用内网默认值'
                 fi
                 printf '  %s/stringData.%s：%s\n' "$secret" "${key#*/}" "$action"
             done
@@ -406,8 +407,8 @@ resolve_values() {
                 nacos-auth/token)
                     values[$key]=$(openssl rand -base64 32) || fail "随机值生成失败：$key"
                     ;;
-                nacos-auth/username)
-                    values[$key]=videoweb
+                nacos-auth/username|nacos-auth/password)
+                    values[$key]=nacos
                     continue
                     ;;
                 *)

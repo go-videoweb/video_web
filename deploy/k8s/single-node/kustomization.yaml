@@ -7,6 +7,8 @@ resources:
   - "11-redis.yaml"
   - "12-redis-init.yaml"
   - "13-nacos.yaml"
+  - "13-nacos-init.yaml"
+  - "13-nacos-wait.yaml"
   - "14-dtm.yaml"
   - "15-jaeger.yaml"
   - "16-rabbitmq.yaml"

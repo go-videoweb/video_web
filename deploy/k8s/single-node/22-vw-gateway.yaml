@@ -40,6 +40,7 @@ spec:
         app.kubernetes.io/name: "vw-gateway"
         app.kubernetes.io/part-of: "videoweb"
     spec:
+      serviceAccountName: nacos-config-reader
       automountServiceAccountToken: false
       nodeSelector:
         workload: "heavy"
@@ -137,6 +138,14 @@ spec:
             timeoutSeconds: 3
             failureThreshold: 6
       volumes:
+        # 短期令牌只挂给等待容器，业务主容器不挂载。
+        - name: job-status
+          projected:
+            sources:
+              - serviceAccountToken: {path: token, expirationSeconds: 600}
+              - configMap:
+                  name: kube-root-ca.crt
+                  items: [{key: ca.crt, path: ca.crt}]
         -
           name: "config"
           # 将应用配置以 Secret 文件提供；挂载更新不等于应用会重新加载，也不自动轮换数据库账号。
@@ -154,6 +163,58 @@ spec:
             claimName: "vw-gateway-tmp"
       # 新 Pod 启动主容器前补齐默认头像和 tmp 目录；不导入历史媒体，同一 Pod 主容器重启通常不重跑。
       initContainers:
+        - name: wait-for-nacos-config
+          image: python:3.12-alpine
+          imagePullPolicy: IfNotPresent
+          command: ["python3", "-I", "-B", "-u", "-c"]
+          args:
+            - |
+              import json
+              import ssl
+              import time
+              from http.client import HTTPSConnection, HTTPException
+              from pathlib import Path
+
+              # 仅以 Job 的 Complete=True 放行，避免发布一部分配置时提前启动。
+              auth = Path("/var/run/job-status")
+              tls = ssl.create_default_context(cafile=str(auth / "ca.crt"))
+              path = "/apis/batch/v1/namespaces/videoweb/jobs/nacos-config-init"
+              print("等待 nacos-config-init 完成")
+              while True:
+                  conn = HTTPSConnection("kubernetes.default.svc", timeout=5, context=tls)
+                  try:
+                      # 投影令牌会轮换，每次请求重新读取。
+                      token = (auth / "token").read_text().strip()
+                      conn.request("GET", path, headers={"Authorization": "Bearer " + token})
+                      response = conn.getresponse()
+                      if response.status == 200:
+                          job = json.loads(response.read())
+                          conditions = job.get("status", {}).get("conditions", [])
+                          states = {c["type"] for c in conditions if c.get("status") == "True"}
+                          if "Failed" in states:
+                              raise SystemExit("nacos-config-init 失败，请检查 Job 日志")
+                          if "Complete" in states:
+                              print("Nacos 配置初始化已完成")
+                              break
+                      elif response.status != 404 and response.status != 429 and response.status < 500:
+                          raise SystemExit(f"查询 nacos-config-init 失败，HTTP {response.status}")
+                  except (OSError, HTTPException, ValueError):
+                      print("暂时无法查询 nacos-config-init，稍后重试")
+                  finally:
+                      conn.close()
+                  time.sleep(5)
+          resources:
+            requests: {cpu: 10m, memory: 24Mi}
+            limits: {cpu: 100m, memory: 64Mi}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+            seccompProfile: {type: RuntimeDefault}
+          volumeMounts:
+            - {name: job-status, mountPath: /var/run/job-status, readOnly: true}
         -
           name: "prepare-resources"
           image: "registry.home.arpa:5000/videoweb/vw_gateway:v0.1.0"

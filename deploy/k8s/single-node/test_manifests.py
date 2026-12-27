@@ -243,6 +243,36 @@ class LocalPathStorageTests(unittest.TestCase):
                 claim,
             )
 
+    def test_nacos_job_blocks_only_backend_startup(self):
+        """四个后端必须等待配置完成，发布者和 Nacos 自身须能独立启动。"""
+        output = CHECKS.run_check(["kubectl", "kustomize", str(ROOT)])
+        docs = list(CHECKS.yaml.load_all(output, Loader=CHECKS.UniqueKeyLoader))
+        # 单份 YAML 部署和整套渲染都必须包含相同的等待逻辑。
+        for path in ("20-vw-user.yaml", "21-vw-video.yaml", "22-vw-gateway.yaml", "23-async-service.yaml"):
+            source = next(d for d in CHECKS.load_documents(ROOT / path) if d["kind"] == "Deployment")
+            pod = source["spec"]["template"]["spec"]
+            self.assertEqual(pod["initContainers"][0]["name"], "wait-for-nacos-config", path)
+            self.assertEqual(pod["serviceAccountName"], "nacos-config-reader", path)
+        waiting = set()
+        for doc in docs:
+            if doc["kind"] not in ("Deployment", "StatefulSet", "Job"):
+                continue
+            pod = doc["spec"]["template"]["spec"]
+            readers = [c for c in pod.get("initContainers", []) if c["name"] == "wait-for-nacos-config"]
+            if readers:
+                waiting.add(doc["metadata"]["name"])
+                self.assertEqual(pod["serviceAccountName"], "nacos-config-reader")
+                self.assertEqual(len(readers), 1)
+                self.assertIn("job-status", [v["name"] for v in pod["volumes"]])
+        self.assertEqual(waiting, {"vw-user", "vw-video", "vw-gateway", "async-service"})
+        job = next(d for d in docs if d["kind"] == "Job" and d["metadata"]["name"] == "nacos-config-init")
+        self.assertNotIn("ttlSecondsAfterFinished", job["spec"])
+        role = next(d for d in docs if d["kind"] == "Role" and d["metadata"]["name"] == "nacos-config-reader")
+        self.assertEqual(role["rules"], [{
+            "apiGroups": ["batch"], "resources": ["jobs"], "verbs": ["get"],
+            "resourceNames": [job["metadata"]["name"]],
+        }])
+
     def test_default_http_only_exposes_frontend(self):
         """临时明文入口只有一个外部端口，且不代理或获准访问管理后端。"""
         output = CHECKS.run_check(["kubectl", "kustomize", str(ROOT)])

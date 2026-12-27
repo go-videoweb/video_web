@@ -108,6 +108,16 @@ def validate_local_storage(document):
             # Nginx 以只读根文件系统运行，启动配置和缓冲文件写入临时目录。
             require({"name": "temp", "mountPath": "/tmp"} in pod["containers"][0]["volumeMounts"], f"Nginx writable /tmp: {name}")
             continue
+        if volume["name"] == "job-status" and name in ("vw-user", "vw-video", "vw-gateway", "async-service"):
+            # 等待容器只需要短期令牌和 API 的 CA，禁止投影其他 Secret 或给业务容器挂载。
+            require(volume == {"name": "job-status", "projected": {"sources": [
+                {"serviceAccountToken": {"path": "token", "expirationSeconds": 600}},
+                {"configMap": {"name": "kube-root-ca.crt", "items": [{"key": "ca.crt", "path": "ca.crt"}]}},
+            ]}}, f"Unexpected Job credentials: {name}")
+            readers = [c["name"] for c in pod["containers"] + pod.get("initContainers", [])
+                       for m in c.get("volumeMounts", []) if m["name"] == "job-status"]
+            require(readers == ["wait-for-nacos-config"], f"Job token exposed: {name}")
+            continue
         sources = set(volume) - {"name"}
         require(len(sources) == 1 and sources <= {"persistentVolumeClaim", "secret", "configMap"}, f"Non-PVC storage source: {name}/{volume['name']}")
     expected = STORAGE_VOLUMES.get(name, {})

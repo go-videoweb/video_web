@@ -10,7 +10,7 @@
 
 本目录的资源清单与 `config/` 配置示例统一使用两位数字前缀。`00` 是命名空间，`01` 是凭据示例，`02` 是内部网络策略，`03` 是镜像仓库凭据示例，`10` 至 `19` 是基础设施，`20` 至 `24` 是业务与前端，`25` 和 `26` 是 Nginx 入口及其网络策略，`90` 至 `91` 是可选 MongoDB。业务配置示例使用与服务相同的编号，例如 `20-vw-user.yaml` 对应 `config/20-vw_user.example.yaml`。
 
-`kustomization.yaml` 保留 Kustomize 识别的约定名称。编号用于文件列表排序，不建立 Kubernetes 就绪依赖；首次启动仍按下文分阶段操作，不能按数字顺序一次性应用全部 YAML。`01-secrets.example.yaml` 和 `config/` 示例不在聚合清单中；真实的 `local/` 文件名、Secret 名称、资源名称及命名空间不因重命名而改变。父目录原多节点方案不参与本轮文件重命名。
+`kustomization.yaml` 保留 Kustomize 识别的约定名称。准备好凭据和证书后可以[一次应用整套清单](#首次启动)。业务 Pod 通过初始化容器等待 Nacos 配置发布完成。`01-secrets.example.yaml` 和 `config/` 示例不在聚合清单中；真实的 `local/` 文件名、Secret 名称、资源名称及命名空间不因重命名而改变。父目录原多节点方案不参与本轮文件重命名。
 
 ## 服务与协议
 
@@ -19,7 +19,7 @@
 | `10-mysql.yaml` | 1 | videoweb，项目独立 MySQL，挂载 `mysql-bootstrap` 和 `mysql-schema-sql` 完成首次初始化 |
 | `11-redis.yaml`、`12-redis-init.yaml` | 1，无副本 | videoweb，单个节点承载全部槽 |
 | `90-mongodb.yaml`、`91-mongodb-init.yaml` | 可选 1 | videoweb，单成员 rs0，不在默认聚合清单中 |
-| `13-nacos.yaml` | 1 | videoweb，Nacos Naming，启用客户端认证 |
+| `13-nacos.yaml`、`13-nacos-init.yaml` | 1 + 初始化 Job | videoweb，Nacos Naming 和四份业务配置的首次发布 |
 | `14-dtm.yaml` | 1 | videoweb，事务协调状态保存在 MySQL 的 `dtm` 库 |
 | `15-jaeger.yaml` | 1 | videoweb，内存追踪数据 |
 | `16-rabbitmq.yaml` | 1 | videoweb，RabbitMQ 4.4.1、配置及管理界面 |
@@ -33,7 +33,7 @@
 
 ## 部署范围
 
-本套清单在 `videoweb` 创建项目资源。按首次启动顺序初始化基础设施，再启动业务服务。凭据和 Elasticsearch TLS 证书应使用本方案的命名空间和 DNS。
+本套清单在 `videoweb` 创建项目资源。首次部署可使用 Kustomize 整体创建资源。凭据和 Elasticsearch TLS 证书应使用本方案的命名空间和 DNS。
 
 ## 网络策略与 Gateway API
 
@@ -153,11 +153,11 @@ imagePullSecrets:
 
 实际凭据和 TLS 私钥保存在 `local/`。创建 Secret 后，按首次启动流程初始化 Nacos 用户、MySQL 表结构及 Kibana 后台账号。
 
-Nacos 固定使用 `nacos/nacos-server:v2.5.2` 的 standalone 模式，数据写入 `/home/nacos/data`。为 `nacos-auth` 准备独立随机的 `identity-key` 和 `identity-value`，用 `openssl rand -base64 32` 生成 `token`。应用的客户端账号和密码填写在各自 YAML 的 `registry.nacos` 中。 此方案在 `nacos-auth` 中一并保存要在控制台创建的客户端 `username` 和 `password`。
+Nacos 固定使用 `nacos/nacos-server:v2.5.2` 的 standalone 模式，数据写入 `/home/nacos/data`。为 `nacos-auth` 准备独立随机的 `identity-key` 和 `identity-value`，用 `openssl rand -base64 32` 生成 `token`。新环境按内网约定将 `username` 和 `password` 都设为 `nacos`，四份应用配置的 `registry.nacos` 需与之匹配。空库首次启用鉴权时由 Job 设置管理员密码。已有管理员时使用原凭据，修改 Secret 无法重置已保存的密码。
 
 ### 在 Linux 上生成 Secret
 
-从仓库根目录运行 `bash deploy/k8s/single-node/generate-secrets.sh --help` 查看支持的字段。脚本使用 Bash、GNU coreutils 和 OpenSSL。默认生成上述十份 Secret，将共享的 MySQL 应用、Redis、RabbitMQ 及 Nacos 凭据填入对应应用配置，另为 DTM 生成专用 MySQL 密码，并生成 ES CA 和节点证书。Nacos 客户端用户名默认为 `videoweb`，账号由操作者在 Nacos 控制台创建。生成网关配置时，默认需要填写实际 SMTP 主机、账号和密码，端口沿用模板的 465。
+从仓库根目录运行 `bash deploy/k8s/single-node/generate-secrets.sh --help` 查看支持的字段。脚本使用 Bash、GNU coreutils 和 OpenSSL。默认生成上述十份 Secret，将共享的 MySQL 应用、Redis、RabbitMQ 及 Nacos 凭据填入对应应用配置，另为 DTM 生成专用 MySQL 密码，并生成 ES CA 和节点证书。Nacos 用户名和密码均默认为 `nacos`，需要复用现有账号时可分别使用 `--set nacos-auth/username=...` 和 `--set nacos-auth/password=...` 覆盖。生成网关配置时，默认需要填写实际 SMTP 主机、账号和密码，端口沿用模板的 465。
 
 ```bash
 read -r -p 'SMTP 主机: ' smtp_host
@@ -253,7 +253,26 @@ kubectl -n videoweb exec -i deployment/vw-user -c vw-user -- sh -ec '
 
 ## 首次启动
 
-Kustomize 从 [`mysql-init/`](mysql-init/) 生成 `mysql-bootstrap`、`mysql-schema-sql` 两个 ConfigMap。按本节分阶段部署时，先创建它们，再应用 `10-mysql.yaml`。空数据目录首次启动时会建库、授权并导入业务表、DTM 协调表和 SQL 屏障表。详见 [MySQL 初始化说明](docs/MYSQL-INIT.md)。
+创建命名空间、所需 Secret 和 TLS 证书，准备好镜像后，从后端仓库根目录执行一次以下命令。Kustomize 同时生成 MySQL 和 Nginx 所需的 ConfigMap。
+
+~~~sh
+kubectl apply -k deploy/k8s/single-node
+~~~
+
+Nacos 启动后，`nacos-config-init` 等待 HTTP 就绪并初始化四份配置。用户、视频、网关和异步服务的 Deployment 清单均直接声明了 `wait-for-nacos-config` 初始化容器。四个 Deployment 可以同时创建，只有初始化 Job 的 `Complete=True` 才允许启动后端主容器。其余依赖仍由各自的启动检查和重试处理。应用通过挂载的本地 YAML 启动。
+
+等待容器通过 [只读权限](13-nacos-wait.yaml) 查询指定 Job，使用单独挂载的短期令牌。Job 完成记录保留，供 Pod 重建时检查。初始化失败时检查下方日志，修复后删除失败的 Job 并重新应用 Kustomization。等待容器会重试。旧环境若已有带一小时 TTL 的 Job，先确认现有业务配置和旧 Job 状态，避免旧记录被清理后阻塞新的 Pod。
+
+~~~sh
+kubectl -n videoweb get job nacos-config-init
+kubectl -n videoweb logs job/nacos-config-init
+kubectl -n videoweb logs deployment/vw-user -c wait-for-nacos-config
+kubectl -n videoweb rollout status deployment/vw-gateway --timeout=900s
+~~~
+
+## 分阶段排查与手动部署
+
+已执行上述整套部署时，可按需查看以下分步命令。单独应用后端清单时也会等待 Job，须先创建 `13-nacos-wait.yaml` 中的账号及只读权限。MySQL 的两个 ConfigMap 由 [mysql-init/](mysql-init/) 生成，分步部署时需先创建。详见 [MySQL 初始化说明](docs/MYSQL-INIT.md)。
 
 先准备基础设施：
 
@@ -274,13 +293,19 @@ kubectl -n videoweb rollout status statefulset/nacos --timeout=600s
 kubectl -n videoweb rollout status statefulset/dtm --timeout=600s
 ```
 
-Nacos 启动后，通过端口转发访问控制台。
+手动部署时，先等 Nacos 就绪，再执行配置初始化，确认成功后继续部署后端。
 
-```sh
-kubectl -n videoweb port-forward svc/nacos 8848:8848
-```
+~~~sh
+kubectl apply -f deploy/k8s/single-node/13-nacos-wait.yaml
+kubectl apply -f deploy/k8s/single-node/13-nacos-init.yaml
+kubectl -n videoweb wait --for=condition=complete job/nacos-config-init --timeout=660s
+~~~
 
-打开 `http://127.0.0.1:8848/nacos/`，初始化管理员密码并登录。创建业务客户端用户，为其分配 `public` 命名空间 `VIDEOWEB` 分组下的服务读写权限。客户端账号和密码须与各业务 YAML 的 `registry.nacos` 一致。
+`nacos-config-init` 使用 `python:3.12-alpine` 自带的标准库。它先尝试登录，仅当账号为 `nacos` 且服务端明确要求初始化时才设置管理员密码。已有集群若使用单独客户端，先确认该账号可在 `public` 的 `VIDEOWEB_CONFIG` 分组读写配置，并保留原 `VIDEOWEB` 分组的服务注册发现权限。
+
+Job 将 `vw-user-config`、`vw-video-config`、`vw-gateway-config`、`async-service-config` 的 `config.yaml` 分别发布为 `vw_user.yaml`、`vw_video.yaml`、`vw_gateway.yaml` 和 `async_service.yaml`。远程 YAML 的 `schema_version` 与 `revision` 初始为 1，`config` 包含完整应用配置及敏感值。只输出 Data ID 和结果。
+
+首次发布期间暂停其他发布者，查询和写入是两个请求。Job 只在 Nacos 明确返回配置缺失时创建并回读核对。已有内容保留，内容有差异时日志会标记。Job 不持续同步 Secret。部分失败后可在确认旧 Job 已停止后删除该 Job 并重新应用初始化清单，已有 Data ID 会跳过。普通 Nacos 重启复用 PVC，已完成的 Job 不会自动重跑。
 
 Redis PING 只检查进程能否响应。首次部署须等待 `redis-single-init` 完成并确认槽就绪。该 Job 仅初始化新单成员节点，遇到旧多成员或部分槽状态会失败并等待人工处理。Job 已清理时，直接检查 Redis 的 `cluster info`，确认 `cluster_state:ok`、`cluster_slots_assigned:16384` 和 `cluster_size:1`。
 
@@ -308,9 +333,9 @@ Job 使用 `elasticsearch-tls/ca.crt` 校验 ES 的 HTTPS 证书。只有 `kiban
 
 ES 关闭 mmap 以避免自动改主机 sysctl；允许 yellow 不代表存在可用副本。正式对外提供服务前另行评估固定镜像版本的安全支持、容量和升级兼容性。
 
-确认基础设施、schema 和镜像均已准备，再依次启动业务：
+分阶段部署时，确认基础设施、schema 和初始化 Job 就绪后，可单独应用各业务清单。
 
-```sh
+~~~sh
 kubectl apply -f deploy/k8s/single-node/20-vw-user.yaml
 kubectl -n videoweb rollout status deployment/vw-user --timeout=600s
 kubectl apply -f deploy/k8s/single-node/21-vw-video.yaml
@@ -319,10 +344,20 @@ kubectl apply -f deploy/k8s/single-node/22-vw-gateway.yaml
 kubectl -n videoweb rollout status deployment/vw-gateway --timeout=600s
 kubectl apply -f deploy/k8s/single-node/23-async-service.yaml
 kubectl -n videoweb rollout status deployment/async-service --timeout=600s
-kubectl -n videoweb port-forward service/vw-gateway 8001:8001
-```
+~~~
 
-业务 Deployment 使用单副本 Recreate。业务 RPC 通过 Nacos Naming 发现实例。网关向 `dtm.videoweb.svc.cluster.local:36790` 提交 Saga，DTM 通过 `vw-user` 和 `vw-video` 的 Kubernetes Service DNS 执行分支与补偿。应用启动时加载本地 YAML。部署后检查 Nacos 中的健康实例，并联调注册登录、上传、播放和 Saga。
+检查 Job 日志，或转发端口到本机，登录 `http://127.0.0.1:8848/nacos/` 查看 `public` 空间 `VIDEOWEB_CONFIG` 分组的四份配置。网关联调时单独执行最后一条端口转发命令。
+
+~~~sh
+kubectl -n videoweb logs job/nacos-config-init
+kubectl -n videoweb port-forward svc/nacos 8848:8848
+~~~
+
+~~~sh
+kubectl -n videoweb port-forward service/vw-gateway 8001:8001
+~~~
+
+业务 Deployment 使用单副本 Recreate。业务 RPC 通过 Nacos Naming 发现实例。网关向 `dtm.videoweb.svc.cluster.local:36790` 提交 Saga，DTM 通过 `vw-user` 和 `vw-video` 的 Kubernetes Service DNS 执行分支与补偿。应用启动时加载挂载的本地 YAML。部署后检查 Nacos 中的健康实例，并联调注册登录、上传、播放和 Saga。
 
 ## 前端部署
 
