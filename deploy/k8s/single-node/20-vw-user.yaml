@@ -57,7 +57,7 @@ spec:
         -
           name: "vw-user"
           imagePullPolicy: "IfNotPresent"
-          image: "registry.home.arpa:5000/videoweb/vw_user:v0.1.1"
+          image: "registry.home.arpa:5000/videoweb/vw_user:v0.2.0"
           command:
             - "/app/service"
           args:
@@ -220,7 +220,7 @@ spec:
             - {name: job-status, mountPath: /var/run/job-status, readOnly: true}
         -
           name: "prepare-resources"
-          image: "registry.home.arpa:5000/videoweb/vw_user:v0.1.1"
+          image: "registry.home.arpa:5000/videoweb/vw_user:v0.2.0"
           command:
             - "sh"
             - "-ec"

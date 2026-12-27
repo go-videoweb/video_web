@@ -347,6 +347,12 @@ def main():
         name = doc["metadata"]["name"]
         spec = doc["spec"]
         pod = spec["template"]["spec"]
+        module = name.replace("-", "_")
+        if module in APP_CONFIG_FILES:
+            image = f"registry.home.arpa:5000/videoweb/{module}:v0.2.0"
+            require(any(c["name"] == name and c["image"] == image for c in pod["containers"]), f"Backend image: {name}")
+            if module != "async_service":
+                require(any(c["name"] == "prepare-resources" and c["image"] == image for c in pod["initContainers"]), f"Resource preparation image: {name}")
         if name == "videoweb-nginx":
             require(any(volume.get("configMap", {}).get("name") == nginx_config for volume in pod.get("volumes", [])), "Nginx must mount the generated configuration")
         require(pod.get("automountServiceAccountToken") is False, f"Unnecessary API token: {name}")
@@ -439,7 +445,6 @@ def main():
     worker = next(doc for doc in workloads if doc["metadata"]["name"] == "async-service")
     require(worker["spec"]["strategy"]["type"] == "Recreate", "Async update strategy")
     container = worker["spec"]["template"]["spec"]["containers"][0]
-    require(container["image"] == "registry.home.arpa:5000/videoweb/async_service:v0.1.0", "Async image")
     require("command" not in container, "Async must use the image ENTRYPOINT")
     require(container["args"] == ["-conf", "/etc/videoweb/config.yaml"], "Async config path")
     require(not container.get("ports"), "Async has no listening ports")

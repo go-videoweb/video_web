@@ -105,7 +105,7 @@ MySQL 和 RabbitMQ 直接以各自镜像内的 UID/GID `999:999` 启动，避开
 
 ## 准备镜像和凭据
 
-先检查目标 context、工作节点架构/磁盘和已有同名资源。镜像分别使用 `vw_user/Dockerfile`、`vw_video/Dockerfile`、`vw_gateway/Dockerfile` 和 `async_service/Dockerfile`，构建上下文均为后端根目录。当前四份清单均从 `registry.home.arpa:5000/videoweb/` 拉取对应服务镜像。`vw_user` 使用 `v0.1.1`，其余三个服务使用 `v0.1.0`。同一服务的主容器和初始化容器使用相同版本。保留现有 `IfNotPresent` 策略，不加 `-trimpath`。
+先检查目标 context、工作节点架构/磁盘和已有同名资源。镜像分别使用 `vw_user/Dockerfile`、`vw_video/Dockerfile`、`vw_gateway/Dockerfile` 和 `async_service/Dockerfile`，构建上下文均为后端根目录。四个后端镜像从 `registry.home.arpa:5000/videoweb/` 拉取，统一使用包含 Nacos 服务发现和配置读取的 `v0.2.0`。用户、视频和网关的主容器与 `prepare-resources` 容器使用同一镜像。拉取策略为 `IfNotPresent`，构建不加 `-trimpath`。
 
 在本目录被忽略的 `local/` 中准备：
 
@@ -202,16 +202,16 @@ bash deploy/k8s/single-node/generate-secrets.sh \
 
 四个服务通过各自目录的 Dockerfile 分别构建镜像，并通过独立 Deployment 部署和更新。构建统一使用 `golang:1.25-bookworm`，每份 Dockerfile 固定编译本服务入口；复制兄弟模块仅为满足本地 `replace`，不需要 `SERVICE` 参数。
 
-从后端仓库根目录分别执行以下命令，将 `<tag>` 替换为实际标签，并按父目录说明分发镜像：
+从后端仓库根目录构建当前版本，再按父目录说明分发镜像。
 
 ```sh
-docker build --platform linux/amd64 -f vw_user/Dockerfile -t "registry.home.arpa:5000/videoweb/vw_user:<tag>" .
-docker build --platform linux/amd64 -f vw_video/Dockerfile -t "registry.home.arpa:5000/videoweb/vw_video:<tag>" .
-docker build --platform linux/amd64 -f vw_gateway/Dockerfile -t "registry.home.arpa:5000/videoweb/vw_gateway:<tag>" .
-docker build --platform linux/amd64 -f async_service/Dockerfile -t "registry.home.arpa:5000/videoweb/async_service:<tag>" .
+docker build --platform linux/amd64 -f vw_user/Dockerfile -t "registry.home.arpa:5000/videoweb/vw_user:v0.2.0" .
+docker build --platform linux/amd64 -f vw_video/Dockerfile -t "registry.home.arpa:5000/videoweb/vw_video:v0.2.0" .
+docker build --platform linux/amd64 -f vw_gateway/Dockerfile -t "registry.home.arpa:5000/videoweb/vw_gateway:v0.2.0" .
+docker build --platform linux/amd64 -f async_service/Dockerfile -t "registry.home.arpa:5000/videoweb/async_service:v0.2.0" .
 ```
 
-对应部署文件分别为 `20-vw-user.yaml`、`21-vw-video.yaml`、`22-vw-gateway.yaml` 和 `23-async-service.yaml`。上面的 `<tag>` 按对应清单填写，构建后按需推送到私有仓库。升级时同步修改清单中的 `image`，包括用户、视频和网关初始化容器中的同名镜像。独立部署仍须满足基础设施与下游服务依赖，首次启动顺序见下文。
+对应部署文件分别为 `20-vw-user.yaml`、`21-vw-video.yaml`、`22-vw-gateway.yaml` 和 `23-async-service.yaml`。部署前将镜像推送到私有仓库，或导入目标工作节点。升级时同步修改清单中的 `image`，包括用户、视频和网关的 `prepare-resources` 镜像。独立部署仍须满足基础设施与下游服务依赖，首次启动顺序见下文。
 
 `config/23-async_service.example.yaml` 使用集群内 Nacos、RabbitMQ 和 Jaeger 地址，不连接 MySQL、Redis、MongoDB 或 ES。其 `rabbit` 与用户配置的 `data.rabbit` 及 `rabbitmq-auth` 必须使用相同账号、密码、vhost。已有用户配置 Secret 需补上 `data.rabbit` 并重启用户服务，才能发送注销重试消息。用户配置原有 RPC 超时为 120 秒，与消费者 `retry.rpc_timeout` 保持一致。
 
