@@ -301,7 +301,7 @@ kubectl apply -f deploy/k8s/single-node/13-nacos-init.yaml
 kubectl -n videoweb wait --for=condition=complete job/nacos-config-init --timeout=660s
 ~~~
 
-`nacos-config-init` 使用 `python:3.12-alpine` 自带的标准库。它先尝试登录，仅当账号为 `nacos` 且服务端明确要求初始化时才设置管理员密码。已有集群若使用单独客户端，先确认该账号可在 `public` 的 `VIDEOWEB_CONFIG` 分组读写配置，并保留原 `VIDEOWEB` 分组的服务注册发现权限。
+`nacos-config-init` 使用 `python:3.12-alpine` 自带的标准库。使用默认管理员 `nacos` 时，Job 在登录前查询初始化状态。只有服务端明确要求初始化时才设置管理员密码，因为 Nacos 2.5.2 在空库登录时可能返回 HTTP 500。已有集群若使用单独客户端，先确认该账号可在 `public` 的 `VIDEOWEB_CONFIG` 分组读写配置，并保留原 `VIDEOWEB` 分组的服务注册发现权限。
 
 Job 将 `vw-user-config`、`vw-video-config`、`vw-gateway-config`、`async-service-config` 的 `config.yaml` 分别发布为 `vw_user.yaml`、`vw_video.yaml`、`vw_gateway.yaml` 和 `async_service.yaml`。远程 YAML 的 `schema_version` 与 `revision` 初始为 1，`config` 包含完整应用配置及敏感值。只输出 Data ID 和结果。业务进程启动时优先读取对应 Data ID，挂载的本地 YAML 仅在 Nacos 明确缺失或暂时不可用时回退。
 

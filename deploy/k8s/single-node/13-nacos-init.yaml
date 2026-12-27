@@ -93,21 +93,20 @@ spec:
 
 
               def login():
-                  # 已有管理员时直接登录。仅在服务端明确要求初始化时设置一次密码。
                   credentials = {"username": os.environ["NACOS_USERNAME"], "password": os.environ["NACOS_PASSWORD"]}
                   if any(not value.strip() or "CHANGE_ME_" in value for value in credentials.values()):
                       fail("请检查 nacos-auth 的账号和密码")
-                  status, result = request(AUTH_API + "/login", form=credentials)
-                  if status in (401, 403) and credentials["username"] == "nacos":
+                  # Nacos 2.5.2 在空库尝试登录时可能返回 500，先检查默认管理员的初始化状态。
+                  if credentials["username"] == "nacos":
                       state_status, state = request("/v1/console/server/state")
                       if state_status != 200 or not isinstance(state, dict):
                           fail("无法确认管理员初始化状态")
-                      if str(state.get("auth_admin_request")).lower() != "true":
-                          fail("已有管理员或无法确认首次初始化，请核对 nacos-auth")
-                      status, result = request(AUTH_API + "/admin", form={"password": credentials["password"]})
-                      if status != 200 or not isinstance(result, dict) or result.get("username") != "nacos":
-                          fail("管理员初始化失败，请检查 Nacos 状态")
-                      status, result = request(AUTH_API + "/login", form=credentials)
+                      if str(state.get("auth_admin_request")).lower() == "true":
+                          status, result = request(AUTH_API + "/admin", form={"password": credentials["password"]})
+                          if status != 200 or not isinstance(result, dict) or result.get("username") != "nacos":
+                              fail("管理员初始化失败，请检查 Nacos 状态")
+                          print("Nacos 管理员初始化成功")
+                  status, result = request(AUTH_API + "/login", form=credentials)
                   if status != 200 or not isinstance(result, dict) or not result.get("accessToken"):
                       fail("Nacos 登录失败，请核对账号及服务状态")
                   return result["accessToken"]
@@ -163,13 +162,14 @@ spec:
                       print(name, "已创建并回读确认")
 
 
-              try:
-                  main()
-              except (OSError, HTTPException):
-                  print("Nacos 请求或文件读取失败，等待 Job 重试")
-                  raise SystemExit(1)
-              except Exception:
-                  fail("初始化异常，请检查配置格式及接口返回类型")
+              if __name__ == "__main__":
+                  try:
+                      main()
+                  except (OSError, HTTPException):
+                      print("Nacos 请求或文件读取失败，等待 Job 重试")
+                      raise SystemExit(1)
+                  except Exception:
+                      fail("初始化异常，请检查配置格式及接口返回类型")
           env:
             - name: NACOS_USERNAME
               valueFrom: {secretKeyRef: {name: nacos-auth, key: username}}

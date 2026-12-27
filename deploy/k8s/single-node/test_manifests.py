@@ -2,9 +2,11 @@
 
 import copy
 import importlib.util
+import os
 import re
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parent
@@ -272,6 +274,41 @@ class LocalPathStorageTests(unittest.TestCase):
             "apiGroups": ["batch"], "resources": ["jobs"], "verbs": ["get"],
             "resourceNames": [job["metadata"]["name"]],
         }])
+
+    def test_nacos_job_bootstraps_admin_before_login(self):
+        """空库必须先初始化管理员，已有管理员与自定义账号直接登录。"""
+        job = CHECKS.load_documents(ROOT / "13-nacos-init.yaml")[0]
+        script = job["spec"]["template"]["spec"]["containers"][0]["args"][0]
+        for username, needs_admin in (("nacos", True), ("nacos", False), ("videoweb", False)):
+            with self.subTest(username=username, needs_admin=needs_admin):
+                scope = {"__name__": "nacos_init_test"}
+                exec(compile(script, "13-nacos-init.yaml", "exec"), scope)
+                initialized = not needs_admin
+                calls = []
+
+                def request(path, *, form=None):
+                    nonlocal initialized
+                    calls.append(path.rsplit("/", 1)[-1])
+                    if path == "/v1/console/server/state":
+                        return 200, {"auth_admin_request": str(not initialized).lower()}
+                    if path == "/v1/auth/users/admin":
+                        self.assertFalse(initialized)
+                        self.assertEqual(form, {"password": "test-password"})
+                        initialized = True
+                        return 200, {"username": "nacos"}
+                    self.assertEqual(path, "/v1/auth/users/login")
+                    self.assertEqual(form, {"username": username, "password": "test-password"})
+                    if not initialized:
+                        raise OSError("HTTP 500")
+                    return 200, {"accessToken": "test-token"}
+
+                scope["request"] = request
+                with patch.dict(os.environ, NACOS_USERNAME=username, NACOS_PASSWORD="test-password"):
+                    self.assertEqual(scope["login"](), "test-token")
+                expected = ["state"] if username == "nacos" else []
+                if needs_admin:
+                    expected.append("admin")
+                self.assertEqual(calls, expected + ["login"])
 
     def test_default_http_only_exposes_frontend(self):
         """临时明文入口只有一个外部端口，且不代理或获准访问管理后端。"""
