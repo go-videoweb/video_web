@@ -3,21 +3,21 @@ package data
 import (
 	"context"
 	"fmt"
-	_ "github.com/dtm-labs/driver-kratos"
-	"github.com/go-kratos/kratos/contrib/registry/consul/v2"
+
 	"github.com/go-kratos/kratos/v2/registry"
 	"github.com/google/wire"
-	consulAPI "github.com/hashicorp/consul/api"
 	"github.com/redis/go-redis/v9"
+	"util/naming"
 	"vw_gateway/internal/conf"
 	"vw_gateway/internal/data/userdata"
 	"vw_gateway/internal/data/videodata"
 )
 
-// ProviderSet is data providers.
+// ProviderSet 装配 Nacos 注册发现、仓储及 gRPC 客户端。
 var ProviderSet = wire.NewSet(
-	NewRegistrar,
-	NewDiscovery,
+	NewNamingRegistry,
+	wire.Bind(new(registry.Registrar), new(*naming.Registry)),
+	wire.Bind(new(registry.Discovery), new(*naming.Registry)),
 	NewRedisClusterClient,
 
 	userdata.NewData,
@@ -35,6 +35,7 @@ var ProviderSet = wire.NewSet(
 	userdata.NewFollowClient,
 
 	videodata.NewData,
+	videodata.NewSagaEndpoints,
 	videodata.NewVideoInfoRepo,
 	videodata.NewInteractRepo,
 	videodata.NewVideoCommentRepo,
@@ -69,26 +70,13 @@ func NewRedisClusterClient(c *conf.Data) *redis.ClusterClient {
 	return redisCluster
 }
 
-func NewDiscovery(conf *conf.Registry) registry.Discovery {
-	c := consulAPI.DefaultConfig()
-	c.Address = conf.Consul.Address
-	c.Scheme = conf.Consul.Scheme
-	cli, err := consulAPI.NewClient(c)
-	if err != nil {
-		panic(err)
-	}
-	r := consul.New(cli, consul.WithHealthCheck(false))
-	return r
-}
-
-func NewRegistrar(conf *conf.Registry) registry.Registrar {
-	c := consulAPI.DefaultConfig()
-	c.Address = conf.Consul.Address
-	c.Scheme = conf.Consul.Scheme
-	cli, err := consulAPI.NewClient(c)
-	if err != nil {
-		panic(err)
-	}
-	r := consul.New(cli, consul.WithHealthCheck(false))
-	return r
+// NewNamingRegistry 根据网关的 registry.nacos 配置创建供注册、发现共用的客户端。
+// 输入为本地 YAML 解析后的配置。返回实例、关闭回调和初始化错误。
+// 示例：本地开发可指定 address 为 127.0.0.1:8848。
+func NewNamingRegistry(c *conf.Registry) (*naming.Registry, func(), error) {
+	n := c.GetNacos()
+	return naming.New(naming.Config{
+		Address: n.GetAddress(), NamespaceID: n.GetNamespaceId(), Group: n.GetGroup(),
+		Timeout: n.GetTimeout().AsDuration(), Username: n.GetUsername(), Password: n.GetPassword(),
+	})
 }

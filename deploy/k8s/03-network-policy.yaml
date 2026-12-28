@@ -14,7 +14,7 @@ spec:
         - podSelector:
             matchLabels:
               app.kubernetes.io/part-of: videoweb
-        # Consul 健康检查与 DTM Saga 回调需要访问业务 RPC。
+        # DTM Saga 回调需要访问业务 RPC。
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: infrastructure
@@ -22,7 +22,7 @@ spec:
             matchExpressions:
               - key: app.kubernetes.io/name
                 operator: In
-                values: [consul, dtm]
+                values: [dtm]
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

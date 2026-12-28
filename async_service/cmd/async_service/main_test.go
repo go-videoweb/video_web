@@ -2,10 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
-	"net/http"
-	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +12,7 @@ import (
 	"github.com/go-kratos/kratos/v2/config"
 	"github.com/go-kratos/kratos/v2/config/file"
 	"github.com/go-kratos/kratos/v2/log"
+	"github.com/go-kratos/kratos/v2/registry"
 )
 
 // TestExampleConfig 验证示例能经实际 Kratos 解码，并包含所需地址和 Duration 字段。
@@ -33,8 +32,9 @@ func TestExampleConfig(t *testing.T) {
 	if bootstrap.GetRabbit().GetDialTimeout().AsDuration() != 10*time.Second {
 		t.Fatal("AMQP 超时解码不正确")
 	}
-	if bootstrap.GetRegistry().GetConsul().GetTimeout().AsDuration() != 5*time.Second {
-		t.Fatal("Consul 超时解码不正确")
+	nacos := bootstrap.GetRegistry().GetNacos()
+	if nacos.GetAddress() != "127.0.0.1:8848" || nacos.GetGroup() != "VIDEOWEB" || nacos.GetTimeout().AsDuration() != 5*time.Second {
+		t.Fatal("Nacos 地址、分组或超时解码不正确")
 	}
 	if bootstrap.GetTrace().GetEndpoint() != "" {
 		t.Fatal("示例不应强制依赖追踪服务")
@@ -46,15 +46,10 @@ func TestExampleConfig(t *testing.T) {
 
 // TestWireAndStartupFailure 验证真实 Wire 装配、服务身份及依赖失败时 Kratos 能退出。
 func TestWireAndStartupFailure(t *testing.T) {
-	consul := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusServiceUnavailable)
-	}))
-	defer consul.Close()
 	c := &conf.Bootstrap{
-		Registry: &conf.Registry{Consul: &conf.Registry_Consul{Address: strings.TrimPrefix(consul.URL, "http://"), Scheme: "http"}},
-		Rabbit:   &conf.Rabbit{Host: "127.0.0.1", Port: "5672", Username: "test", Password: "test", Vhost: "video_web"},
+		Rabbit: &conf.Rabbit{Host: "127.0.0.1", Port: "5672", Username: "test", Password: "test", Vhost: "video_web"},
 	}
-	app, cleanup, err := wireApp(c, log.NewStdLogger(io.Discard))
+	app, cleanup, err := wireApp(c, &unavailableDiscovery{}, log.NewStdLogger(io.Discard))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,4 +71,12 @@ func TestWireAndStartupFailure(t *testing.T) {
 	if err := app.Stop(); err != nil && err != context.Canceled {
 		t.Fatal(err)
 	}
+}
+
+// unavailableDiscovery 模拟服务发现查询失败，避免装配测试依赖外部注册中心。
+type unavailableDiscovery struct{ registry.Discovery }
+
+// GetService 返回测试构造的注册中心错误。
+func (*unavailableDiscovery) GetService(context.Context, string) ([]*registry.ServiceInstance, error) {
+	return nil, errors.New("注册中心不可用")
 }

@@ -3,48 +3,79 @@ package userdata_test
 import (
 	"context"
 	"fmt"
-	"github.com/go-kratos/kratos/contrib/registry/consul/v2"
-	"github.com/go-kratos/kratos/v2/config"
-	"github.com/go-kratos/kratos/v2/config/file"
-	"github.com/go-kratos/kratos/v2/middleware/recovery"
-	"github.com/go-kratos/kratos/v2/middleware/tracing"
-	"github.com/go-kratos/kratos/v2/transport/grpc"
-	consulAPI "github.com/hashicorp/consul/api"
-	"github.com/redis/go-redis/v9"
-	"github.com/stretchr/testify/require"
+	"net"
 	"testing"
 	"time"
+
+	"github.com/go-kratos/kratos/v2/config"
+	"github.com/go-kratos/kratos/v2/config/file"
+	"github.com/go-kratos/kratos/v2/registry"
+	"github.com/redis/go-redis/v9"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 	"vw_gateway/internal/conf"
-	"vw_user/api/v1/captcha"
+	"vw_gateway/internal/data/userdata"
+	captv1 "vw_user/api/v1/captcha"
 )
 
+// TestClient 验证网关通过 Kratos 发现接口连接用户服务，无需启动外部注册中心。
 func TestClient(t *testing.T) {
-	c := consulAPI.DefaultConfig()
-	c.Address = "127.0.0.1:8500"
-	c.Scheme = "http"
-	cli, err := consulAPI.NewClient(c)
-	if err != nil {
-		panic(err)
-	}
-	r := consul.New(cli, consul.WithHealthCheck(false))
-	conn, err := grpc.DialInsecure(
-		context.Background(),
-		grpc.WithEndpoint("discovery:///videoweb.user.service"),
-		grpc.WithDiscovery(r),
-		grpc.WithMiddleware(
-			recovery.Recovery(),
-			tracing.Client(),
-		),
-	)
+	endpoint, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	require.NotNil(t, conn)
+	srv := grpc.NewServer()
+	t.Cleanup(srv.Stop)
+	captv1.RegisterCaptchaServer(srv, userCaptchaStub{})
+	go func() { _ = srv.Serve(endpoint) }()
 
-	client := captv1.NewCaptchaClient(conn)
+	discovery := testDiscovery{instance: &registry.ServiceInstance{
+		Name: "videoweb.user.service", Endpoints: []string{"grpc://" + endpoint.Addr().String()},
+	}}
+	client := userdata.NewCaptchaClient(discovery, &conf.Service{User: &conf.Service_User{
+		Endpoint: "discovery:///videoweb.user.service",
+	}})
 	_, err = client.DeleteCodeFromCache(context.Background(), &captv1.DeleteCodeFromCacheReq{
-		Email: "1010642166@qq.com",
+		Email: "captcha@example.test",
 	})
 	require.NoError(t, err)
 }
+
+type userCaptchaStub struct {
+	captv1.UnimplementedCaptchaServer
+}
+
+func (userCaptchaStub) DeleteCodeFromCache(context.Context, *captv1.DeleteCodeFromCacheReq) (*captv1.DeleteCodeFromCacheResp, error) {
+	return &captv1.DeleteCodeFromCacheResp{}, nil
+}
+
+type testDiscovery struct {
+	instance *registry.ServiceInstance
+}
+
+func (d testDiscovery) GetService(context.Context, string) ([]*registry.ServiceInstance, error) {
+	return []*registry.ServiceInstance{d.instance}, nil
+}
+
+func (d testDiscovery) Watch(ctx context.Context, _ string) (registry.Watcher, error) {
+	w := testDiscoveryWatcher{ctx: ctx, next: make(chan *registry.ServiceInstance, 1)}
+	w.next <- d.instance
+	return w, nil
+}
+
+type testDiscoveryWatcher struct {
+	ctx  context.Context
+	next chan *registry.ServiceInstance
+}
+
+func (w testDiscoveryWatcher) Next() ([]*registry.ServiceInstance, error) {
+	select {
+	case instance := <-w.next:
+		return []*registry.ServiceInstance{instance}, nil
+	case <-w.ctx.Done():
+		return nil, w.ctx.Err()
+	}
+}
+
+func (w testDiscoveryWatcher) Stop() error { return nil }
 
 func TestNewRedisCluster(t *testing.T) {
 	c := config.New(

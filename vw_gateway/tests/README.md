@@ -28,7 +28,7 @@ go test -mod=readonly -tags api_test -json -count=1 ./tests/api/...
 go test -mod=readonly -count=1 ./tests/helpers ./tests/identity
 ```
 
-本地测试使用 httptest 回环服务；身份测试沿用真实网关 HTTP 路由、JSON 编解码和 JWT，用户 RPC 仓储及 Redis 使用内存替身，不需要 MySQL、Consul、DTM、SMTP 或实际媒体。替身不证明用户服务校验、数据持久化或邮件链路正确。当前不运行全模块测试，以免触发现有业务库和生成测试；普通运行不会激活带 api_test 标签的入口。
+本地测试使用 httptest 回环服务；身份测试沿用真实网关 HTTP 路由、JSON 编解码和 JWT，用户 RPC 仓储及 Redis 使用内存替身，不需要 MySQL、Nacos、DTM、SMTP 或实际媒体。替身不证明用户服务校验、数据持久化或邮件链路正确。当前不运行全模块测试，以免触发现有业务库和生成测试；普通运行不会激活带 api_test 标签的入口。
 
 ## 请求与身份
 

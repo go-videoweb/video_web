@@ -62,11 +62,17 @@ message Email {
 }
 
 message Registry {
-    message Consul {
+    reserved 1;
+    reserved "consul";
+    message Nacos {
         string address = 1;
-        string scheme  = 2;
+        string namespace_id = 2;
+        string group = 3;
+        google.protobuf.Duration timeout = 4;
+        string username = 5;
+        string password = 6;
     }
-    Consul consul = 1;
+    Nacos nacos = 2;
 }
 
 message Trace {
@@ -88,9 +94,12 @@ message Service {
 
 message DTM {
     message Config {
-        string driver   = 1;
-        string target   = 2;
-        string endpoint = 3;
+        reserved 1, 3;
+        reserved "driver", "endpoint";
+        // 以下地址均使用 host:port，可填写 Kubernetes Service 域名。
+        string target         = 2;
+        string user_endpoint  = 4;
+        string video_endpoint = 5;
     }
     Config dtm_config = 1;
 }

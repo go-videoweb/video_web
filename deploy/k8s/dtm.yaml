@@ -1,4 +1,4 @@
-# 单实例持久化 boltdb；由网关注册到项目 Consul，回调必须能访问 Pod 网络。
+# 单实例持久化 boltdb；通过 Kubernetes Service 接收事务并回调业务 RPC。
 apiVersion: "v1"
 kind: "Service"
 metadata:
@@ -105,7 +105,7 @@ spec:
             periodSeconds: 10
             timeoutSeconds: 3
             failureThreshold: 60
-          # gRPC 端口可连接不等于 Saga 回调、Consul 发现和补偿操作已经联调成功。
+          # gRPC 端口可连接不等于 Saga 回调及补偿操作已经联调成功。
           # 失败只标记 Pod 未就绪，不重启容器；普通 Service 会按就绪状态选择后端。
           readinessProbe:
             tcpSocket:

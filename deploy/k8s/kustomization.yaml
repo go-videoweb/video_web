@@ -9,7 +9,7 @@ resources:
   - "redis-init.yaml"
   - "mongodb.yaml"
   - "mongodb-init.yaml"
-  - "consul.yaml"
+  - "nacos.yaml"
   - "dtm.yaml"
   - "jaeger.yaml"
   - "rabbitmq.yaml"

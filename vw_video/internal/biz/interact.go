@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"github.com/dtm-labs/dtm/client/dtmcli"
 	"github.com/dtm-labs/dtm/client/dtmgrpc"
-	_ "github.com/dtm-labs/dtmdriver-kratos"
 	"github.com/go-kratos/kratos/v2/log"
 	"google.golang.org/grpc/codes"
 	"util/dbutil/mysqlutil"

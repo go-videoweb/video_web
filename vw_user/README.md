@@ -1,6 +1,6 @@
 # 用户服务（vw_user）
 
-VideoWeb 的用户域服务，基于 go-kratos，通过 gRPC 为网关、视频和异步服务提供能力。Consul 注册名为 `videoweb.user.service`。正式入口为 `cmd/vw_user`。
+VideoWeb 的用户域服务，基于 go-kratos，通过 gRPC 为网关、视频和异步服务提供能力。Nacos 注册名为 `videoweb.user.service`。正式入口为 `cmd/vw_user`。
 
 ## 主要职责
 
@@ -29,9 +29,9 @@ VideoWeb 的用户域服务，基于 go-kratos，通过 gRPC 为网关、视频�
 
 使用 Go 1.25 或更高版本。四个服务的 Docker 构建镜像统一为 `golang:1.25-bookworm`，各模块的 `go.mod` 已声明 `go 1.25.0`。保留后端仓库的兄弟模块布局，供本地 `replace` 解析公共工具和服务协议。
 
-当前从本地文件加载配置，Consul 用于服务注册和发现；Consul 配置中心读取与热更新尚未实现。真实密码保存在被忽略的本机配置或 Kubernetes Secret 中，YAML 占位符不会自动展开。
+默认从本地文件读取配置。设置 `VIDEOWEB_CONFIG_MODE=nacos` 后，启动时按 `NACOS_CONFIG_*` 和 `NACOS_USERNAME`、`NACOS_PASSWORD` 读取 `vw_user.yaml` 的完整远程配置，只有明确缺失或暂时不可用时才回退本地文件。远程更新会校验完整配置和 `revision`，同版本允许更新字段，低版本保留当前有效快照。需要重启的字段会记录为待重启项，进程不会重建数据库或 RPC 依赖。Nacos 同时用于服务注册和发现。真实密码保存在被忽略的本机配置或 Kubernetes Secret 中，YAML 占位符不会自动展开。
 
-主要依赖 MySQL、Redis Cluster、Consul 和配置的 Jaeger 追踪端点。注销重试需要 RabbitMQ；视频清理需要可发现的视频服务。MongoDB 不再是启动依赖。
+主要依赖 MySQL、Redis Cluster、Nacos 和配置的 Jaeger 追踪端点。注销重试需要 RabbitMQ；视频清理需要可发现的视频服务。MongoDB 不再是启动依赖。
 
 用户和视频服务共用 MySQL `videoweb` 业务库。启动前准备当前表结构及必要种子数据，启动程序不会完成 schema 初始化。Redis 使用 Cluster 协议，单节点实验环境也要分配完整槽位。
 

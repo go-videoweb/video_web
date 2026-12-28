@@ -30,6 +30,10 @@ data:
     read_timeout: 1s
     write_timeout: 1s
 registry:
-  consul:
-    address: 127.0.0.1:8500
-    scheme: http
+  nacos:
+    address: 127.0.0.1:8848
+    group: VIDEOWEB
+    timeout: 5s
+service:
+  user:
+    endpoint: discovery:///videoweb.user.service

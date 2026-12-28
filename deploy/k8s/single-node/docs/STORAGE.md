@@ -14,10 +14,9 @@
 
 | 服务文件 | PVC | 容量 | 挂载目录 | 备份用途 |
 | --- | --- | --- | --- | --- |
-| `10-mysql.yaml` | `mysql-data` | 10Gi | `/var/lib/mysql` | 业务数据，需应用一致性策略 |
+| `10-mysql.yaml` | `mysql-data` | 10Gi | `/var/lib/mysql` | 业务、屏障及 DTM 协调数据，需应用一致性策略 |
 | `11-redis.yaml` | `redis-data` | 1Gi | `/data` | 业务数据，需应用一致性策略 |
-| `13-consul.yaml` | `consul-data` | 1Gi | `/consul/data` | 业务数据，需应用一致性策略 |
-| `14-dtm.yaml` | `dtm-data` | 1Gi | `/var/lib/dtm` | 业务数据，需应用一致性策略 |
+| `13-nacos.yaml` | `nacos-data` | 2Gi | `/home/nacos/data` | Nacos 服务端数据，需应用一致性策略 |
 | `16-rabbitmq.yaml` | `rabbitmq-data` | 2Gi | `/var/lib/rabbitmq` | 业务数据，需应用一致性策略 |
 | `17-elasticsearch.yaml` | `elasticsearch-data` | 10Gi | `/usr/share/elasticsearch/data` | 业务数据，需应用一致性策略 |
 | `20-vw-user.yaml` | `vw-user-resources` | 2Gi | `/workspace/resources` | 业务媒体，需与数据库协调 |
@@ -48,11 +47,11 @@
 
 Direct 模式从活动 PVC 读取，并不提供应用一致性或跨卷原子快照。建议按业务恢复单元准备导出/停写暂存内容，再由既有流程备份：
 
-- MySQL：业务 `videoweb` 与 `dtm_barrier` 一并设计一致的导出/恢复点；暂停相关写入与事务，采用逻辑导出或适用的数据库备份工具。不能把活动数据目录的 restic 文件副本当作已验收的数据库备份。
+- MySQL：业务库 `videoweb`、屏障库 `dtm_barrier` 和协调库 `dtm` 使用一致的导出和恢复点；暂停相关写入与事务，采用逻辑导出或适用的数据库备份工具。不能把活动数据目录的 restic 文件副本当作已验收的数据库备份。
 - 用户/视频媒体：协调上传、转码、注销清理和数据库写入，保持同一恢复窗口；记录数据库与媒体备份对应关系，不能独立恢复到相互不匹配的版本。
 - Redis：按会话/缓存恢复策略使用持久化检查点或停写备份，核对 `nodes.conf`、AOF 及恢复节点地址。旧多节点或部分槽状态仍拒绝自动 reset。
-- Consul：KV/注册状态使用适用的 Consul snapshot 或受控停服备份；恢复后核查注册与实际服务地址。配置中心仍属待实施方案，挂 PVC 不代表远程配置能力已实现。
-- RabbitMQ、DTM：协调生产者、消费者和在途事务，采用服务支持的备份或受控停服备份。消息文件持久化不提供数据库/消息跨组件的一致恢复；避免重放副作用或丢失未完成流程。
+- Nacos 使用内置存储，按应用一致性备份。恢复后核对用户及角色权限，并验证各业务进程重新注册的实例地址。
+- RabbitMQ：协调生产者、消费者和在途消息，采用服务支持的备份或受控停服备份。消息文件持久化不提供数据库/消息跨组件的一致恢复；避免重放副作用或丢失未完成流程。
 - Elasticsearch：采用已验证的 ES snapshot/恢复流程，或停服后经过验证的备份；运行中复制 data 目录不提供受支持的在线备份。Kibana 对象随对应 ES 数据恢复。
 - 可选 MongoDB：使用适用的 mongodump/恢复或停服一致性副本；保留原 Secret，不把 keyfile PVC 当数据备份。
 
@@ -60,7 +59,7 @@ Direct 模式从活动 PVC 读取，并不提供应用一致性或跨卷原子�
 
 ## 首次部署、迁移与恢复
 
-1. 全新部署：按 README 分阶段应用。PVC 随服务 YAML 创建，先由实际消费 Pod 触发绑定，再观察 PVC/PV 节点与服务就绪。新 MySQL 导入 schema/barrier/种子，新 Redis 分配全部槽，可选 MongoDB 初始化 rs0。
+1. 全新部署：按 README 分阶段应用。PVC 随服务 YAML 创建，先由实际消费 Pod 触发绑定，再观察 PVC/PV 节点与服务就绪。新 MySQL 导入业务表、屏障表、DTM 协调表及所需种子数据，新 Redis 分配全部槽，可选 MongoDB 初始化 rs0。
 2. 已有 emptyDir：在旧 Pod 删除前暂停写入并导出/暂存数据。先单独创建目标 PVC 和受调度的迁移/恢复 Pod，校验数据与权限后才更新工作负载。直接 apply 新 Pod 模板会终止旧 Pod，不会搬运旧内容。
 3. 从备份恢复：停止目标业务；恢复到独立的新 PVC，核对仓库、快照版本、文件、属主权限和业务一致性。禁止业务和 mover 同时改写目标。恢复通过后修改 claimName/恢复流程并启动验证，保留旧 PVC 和备份供回退。
 4. 普通 Pod 重建：复用原 PVC，不自动重置库、清 Redis 槽或重置 Kibana 账号；已完成初始化 Job 不会自动重跑。仅新空卷才需要相应初始化步骤。

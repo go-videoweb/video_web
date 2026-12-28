@@ -111,7 +111,7 @@ func TestGetVideoUploadStatusHTTP(t *testing.T) {
 	t.Cleanup(func() { _ = cache.Close() })
 	logger := log.NewStdLogger(io.Discard)
 	client := &uploadStatusHTTPClient{}
-	data, cleanup, err := videodata.NewData(logger, client, nil, nil, nil, nil)
+	data, cleanup, err := videodata.NewData(logger, client, nil, nil, nil, nil, videodata.SagaEndpoints{})
 	if err != nil {
 		t.Fatal(err)
 	}

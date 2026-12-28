@@ -2,34 +2,28 @@ package data
 
 import (
 	"context"
-	"github.com/go-kratos/kratos/contrib/registry/consul/v2"
+
+	"util/naming"
+	"vw_user/internal/biz"
+	interactv1 "vw_video/api/v1/interact"
+
 	"github.com/go-kratos/kratos/v2/middleware/recovery"
 	"github.com/go-kratos/kratos/v2/middleware/tracing"
+	"github.com/go-kratos/kratos/v2/registry"
 	"github.com/go-kratos/kratos/v2/transport/grpc"
-	consulAPI "github.com/hashicorp/consul/api"
-	"vw_user/internal/biz"
-	"vw_user/internal/conf"
-	interactv1 "vw_video/api/v1/interact"
 )
 
 // videoAccountDeletionRepo 仅代理视频清理 RPC，不访问视频域数据库或管理事务。
 type videoAccountDeletionRepo struct {
-	client interactv1.VideoInteractClient // 通过 Consul 发现的视频服务客户端。
+	client interactv1.VideoInteractClient
 }
 
-// NewVideoAccountDeletionRepo 使用用户服务已有的 Consul 地址发现视频服务，返回连接清理回调。
+// NewVideoAccountDeletionRepo 复用进程的服务发现客户端，返回视频清理仓储和连接清理回调。
 // 端点与视频服务注册名称一致；这里只创建客户端，不在用户服务启动时执行清理。
-func NewVideoAccountDeletionRepo(c *conf.Registry) (biz.VideoAccountDeletionRepo, func(), error) {
-	config := consulAPI.DefaultConfig()
-	config.Address = c.Consul.Address
-	config.Scheme = c.Consul.Scheme
-	client, err := consulAPI.NewClient(config)
-	if err != nil {
-		return nil, nil, err
-	}
+func NewVideoAccountDeletionRepo(discovery registry.Discovery) (biz.VideoAccountDeletionRepo, func(), error) {
 	conn, err := grpc.DialInsecure(context.Background(),
 		grpc.WithEndpoint("discovery:///videoweb.video.service"),
-		grpc.WithDiscovery(consul.New(client, consul.WithHealthCheck(false))),
+		naming.WithGRPCDiscovery(discovery),
 		grpc.WithMiddleware(recovery.Recovery(), tracing.Client()))
 	if err != nil {
 		return nil, nil, err

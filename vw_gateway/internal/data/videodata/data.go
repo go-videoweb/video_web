@@ -7,6 +7,7 @@ import (
 	"github.com/go-kratos/kratos/v2/registry"
 	"github.com/go-kratos/kratos/v2/transport/grpc"
 	"github.com/redis/go-redis/v9"
+	"util/naming"
 	"vw_gateway/internal/conf"
 	userinfov1 "vw_user/api/v1/userinfo"
 	commentv1 "vw_video/api/v1/comment"
@@ -19,9 +20,6 @@ import (
 const (
 	kb = 1024
 	mb = 1024 * kb
-
-	videoService = "videoweb.video.service"
-	userService  = "videoweb.user.service"
 )
 
 // Data .
@@ -32,7 +30,7 @@ type Data struct {
 	videoCommentClient  commentv1.VideoCommentClient
 	userInfoClient      userinfov1.UserinfoClient
 	redis               *redis.ClusterClient
-	dtmServerAddr       string
+	sagaEndpoints       SagaEndpoints
 }
 
 // NewData .
@@ -43,6 +41,7 @@ func NewData(
 	videoInteractClient interactv1.VideoInteractClient,
 	videoCommentClient commentv1.VideoCommentClient,
 	redisCluster *redis.ClusterClient,
+	sagaEndpoints SagaEndpoints,
 ) (*Data, func(), error) {
 	cleanup := func() {
 		log.NewHelper(logger).Info("closing the data resources")
@@ -55,7 +54,7 @@ func NewData(
 		videoCommentClient:  videoCommentClient,
 		userInfoClient:      userInfoClient,
 		redis:               redisCluster,
-		dtmServerAddr:       "discovery:///dtm",
+		sagaEndpoints:       sagaEndpoints,
 	}, cleanup, nil
 }
 
@@ -63,7 +62,7 @@ func NewVideoInfoClient(r registry.Discovery, s *conf.Service) infov1.VideoInfoC
 	conn, err := grpc.DialInsecure(
 		context.Background(),
 		grpc.WithEndpoint(s.Video.Endpoint),
-		grpc.WithDiscovery(r),
+		naming.WithGRPCDiscovery(r),
 		grpc.WithMiddleware(
 			recovery.Recovery(),
 			tracing.Client(),
@@ -79,7 +78,7 @@ func NewVideoInteractClient(r registry.Discovery, s *conf.Service) interactv1.Vi
 	conn, err := grpc.DialInsecure(
 		context.Background(),
 		grpc.WithEndpoint(s.Video.Endpoint),
-		grpc.WithDiscovery(r),
+		naming.WithGRPCDiscovery(r),
 		grpc.WithMiddleware(
 			recovery.Recovery(),
 			tracing.Client(),
@@ -95,7 +94,7 @@ func NewVideoCommentClient(r registry.Discovery, s *conf.Service) commentv1.Vide
 	conn, err := grpc.DialInsecure(
 		context.Background(),
 		grpc.WithEndpoint(s.Video.Endpoint),
-		grpc.WithDiscovery(r),
+		naming.WithGRPCDiscovery(r),
 		grpc.WithMiddleware(
 			recovery.Recovery(),
 			tracing.Client(),
@@ -111,7 +110,7 @@ func NewUserInfoClient(r registry.Discovery, s *conf.Service) userinfov1.Userinf
 	conn, err := grpc.DialInsecure(
 		context.Background(),
 		grpc.WithEndpoint(s.User.Endpoint),
-		grpc.WithDiscovery(r),
+		naming.WithGRPCDiscovery(r),
 		grpc.WithMiddleware(
 			recovery.Recovery(),
 			tracing.Client(),

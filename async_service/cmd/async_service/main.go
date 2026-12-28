@@ -10,15 +10,15 @@ import (
 	"async_service/internal/conf"
 	"async_service/server"
 	"util/monitor"
+	"util/naming"
 
 	"github.com/go-kratos/kratos/v2"
-	"github.com/go-kratos/kratos/v2/config"
-	"github.com/go-kratos/kratos/v2/config/file"
 	"github.com/go-kratos/kratos/v2/log"
 	"github.com/go-kratos/kratos/v2/middleware/tracing"
 	"go.opentelemetry.io/otel"
 	tracesdk "go.opentelemetry.io/otel/sdk/trace"
 	_ "go.uber.org/automaxprocs"
+	"util/remoteconfig"
 )
 
 var (
@@ -57,22 +57,31 @@ func main() {
 
 // run 读取配置并装配应用，正常退出和启动失败均释放配置源及追踪资源。
 func run(logger log.Logger) error {
-	c := config.New(config.WithSource(file.NewSource(flagconf)))
-	defer c.Close()
-	if err := c.Load(); err != nil {
-		return fmt.Errorf("加载异步服务配置失败: %w", err)
-	}
+	// 完整配置先于依赖装配，运行期刷新只发布新快照。
 	var bc conf.Bootstrap
-	if err := c.Scan(&bc); err != nil {
-		return fmt.Errorf("解析异步服务配置失败: %w", err)
+	configs, err := remoteconfig.Open("async_service", flagconf, logger, &bc, conf.Validate)
+	if err != nil {
+		return err
 	}
+	defer configs.Close()
 	if endpoint := bc.GetTrace().GetEndpoint(); endpoint != "" {
 		if err := monitor.SetTracerProvider(endpoint, Name); err != nil {
 			return fmt.Errorf("初始化追踪失败: %w", err)
 		}
 		defer shutdownTracing(logger)
 	}
-	app, cleanup, err := wireApp(&bc, logger)
+	nacos := bc.GetRegistry().GetNacos()
+	namingRegistry, closeNaming, err := naming.New(naming.Config{
+		Address: nacos.GetAddress(), NamespaceID: nacos.GetNamespaceId(),
+		Group: nacos.GetGroup(), Timeout: nacos.GetTimeout().AsDuration(),
+		Username: nacos.GetUsername(), Password: nacos.GetPassword(),
+	})
+	if err != nil {
+		return err
+	}
+	defer closeNaming()
+
+	app, cleanup, err := wireApp(&bc, namingRegistry, logger)
 	if err != nil {
 		return err
 	}

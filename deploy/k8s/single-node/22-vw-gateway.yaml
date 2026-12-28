@@ -1,4 +1,4 @@
-# 固定单副本和 Recreate，避免源码写死的 Consul 实例 ID 被并行实例覆盖；镜像需先构建并分发。
+# 保持单副本和 Recreate，使用当前部署的本地卷；镜像需先构建并分发。
 # 资源目录使用服务独立的 local-path PVC，不与其他服务共享；Pod 重建继续挂载原卷。
 apiVersion: "v1"
 kind: "Service"
@@ -40,6 +40,7 @@ spec:
         app.kubernetes.io/name: "vw-gateway"
         app.kubernetes.io/part-of: "videoweb"
     spec:
+      serviceAccountName: nacos-config-reader
       automountServiceAccountToken: false
       nodeSelector:
         workload: "heavy"
@@ -61,17 +62,24 @@ spec:
         -
           name: "vw-gateway"
           imagePullPolicy: "IfNotPresent"
-          image: "registry.home.arpa:5000/videoweb/vw_gateway:v0.1.0"
+          image: "registry.home.arpa:5000/videoweb/vw_gateway:v0.2.0"
           command:
             - "/app/service"
           args:
             - "-conf"
             - "/etc/videoweb/config.yaml"
           env:
-            -
-              # Consul API 默认地址，供 util/resolver 的 DefaultConfig 使用，避免 Saga 查址误连 localhost。
-              name: "CONSUL_HTTP_ADDR"
-              value: "http://consul.videoweb.svc.cluster.local:8500"
+            # 配置中心引导参数独立于 -conf 文件，远程可用时无需打开回退配置。
+            - {name: VIDEOWEB_CONFIG_MODE, value: nacos}
+            - {name: NACOS_CONFIG_ADDRESS, value: "nacos.videoweb.svc.cluster.local:8848"}
+            - {name: NACOS_CONFIG_NAMESPACE_ID, value: public}
+            - {name: NACOS_CONFIG_GROUP, value: VIDEOWEB_CONFIG}
+            - {name: NACOS_CONFIG_DATA_ID, value: vw_gateway.yaml}
+            - {name: NACOS_CONFIG_TIMEOUT, value: "5s"}
+            - name: NACOS_USERNAME
+              valueFrom: {secretKeyRef: {name: nacos-auth, key: username}}
+            - name: NACOS_PASSWORD
+              valueFrom: {secretKeyRef: {name: nacos-auth, key: password}}
             -
               # Go 运行时管理内存的软限制（此处单位 MiB）；不是容器硬上限，也不约束 ffmpeg 等子进程。
               name: "GOMEMLIMIT"
@@ -103,6 +111,11 @@ spec:
               name: "tmp"
               # 进程临时目录，与 /workspace/resources/tmp 不是同一个目录。
               mountPath: "/tmp"
+            # 测试时先上传可执行文件到 /tmp/.videoweb-dev/main，再取消下面四行的注释。
+            # - name: "tmp"
+            #   mountPath: "/app/service"
+            #   subPath: ".videoweb-dev/main"
+            #   readOnly: true
           resources:
             requests:
               cpu: "100m"
@@ -136,6 +149,14 @@ spec:
             timeoutSeconds: 3
             failureThreshold: 6
       volumes:
+        # 短期令牌只挂给等待容器，业务主容器不挂载。
+        - name: job-status
+          projected:
+            sources:
+              - serviceAccountToken: {path: token, expirationSeconds: 600}
+              - configMap:
+                  name: kube-root-ca.crt
+                  items: [{key: ca.crt, path: ca.crt}]
         -
           name: "config"
           # 将应用配置以 Secret 文件提供；挂载更新不等于应用会重新加载，也不自动轮换数据库账号。
@@ -153,9 +174,108 @@ spec:
             claimName: "vw-gateway-tmp"
       # 新 Pod 启动主容器前补齐默认头像和 tmp 目录；不导入历史媒体，同一 Pod 主容器重启通常不重跑。
       initContainers:
+        - name: wait-for-nacos-config
+          image: python:3.12-alpine
+          imagePullPolicy: IfNotPresent
+          command: ["python3", "-I", "-B", "-u", "-c"]
+          args:
+            - |
+              import json
+              import os
+              import ssl
+              import time
+              from http.client import HTTPConnection, HTTPSConnection, HTTPException
+              from pathlib import Path
+              from urllib.parse import urlencode
+
+
+              def nacos_request(path, params, method="GET"):
+                  conn = HTTPConnection("nacos.videoweb.svc.cluster.local", 8848, timeout=5)
+                  try:
+                      encoded = urlencode(params)
+                      body = encoded if method == "POST" else None
+                      url = "/nacos" + path + ("?" + encoded if method == "GET" else "")
+                      conn.request(method, url, body, {"Content-Type": "application/x-www-form-urlencoded"})
+                      response = conn.getresponse()
+                      return response.status, json.loads(response.read())
+                  finally:
+                      conn.close()
+
+
+              def configs_available():
+                  # TTL 清理 Job 后，直接验证持久化的全部配置，避免 Pod 重建后永久等待。
+                  # 每次重新登录，凭据和返回的完整配置仅在内存中使用。
+                  status, result = nacos_request("/v1/auth/users/login", {
+                      "username": os.environ["NACOS_USERNAME"],
+                      "password": os.environ["NACOS_PASSWORD"],
+                  }, "POST")
+                  if status != 200 or not isinstance(result, dict) or not result.get("accessToken"):
+                      return False
+                  token = result["accessToken"]
+                  for service in ("vw_user", "vw_video", "vw_gateway", "async_service"):
+                      status, config = nacos_request("/v2/cs/config", {
+                          "dataId": service + ".yaml", "group": "VIDEOWEB_CONFIG", "accessToken": token,
+                      })
+                      if status != 200 or not isinstance(config, dict) or config.get("code") != 0:
+                          return False
+                      content = config.get("data")
+                      if not isinstance(content, str) or not content.strip():
+                          return False
+                  return True
+
+
+              # Job 存在时以 Complete=True 放行；已清理时核对全部四份配置。
+              auth = Path("/var/run/job-status")
+              tls = ssl.create_default_context(cafile=str(auth / "ca.crt"))
+              path = "/apis/batch/v1/namespaces/videoweb/jobs/nacos-config-init"
+              print("等待 nacos-config-init 完成")
+              while True:
+                  conn = HTTPSConnection("kubernetes.default.svc", timeout=5, context=tls)
+                  try:
+                      # 投影令牌会轮换，每次请求重新读取。
+                      token = (auth / "token").read_text().strip()
+                      conn.request("GET", path, headers={"Authorization": "Bearer " + token})
+                      response = conn.getresponse()
+                      if response.status == 200:
+                          job = json.loads(response.read())
+                          conditions = job.get("status", {}).get("conditions", [])
+                          states = {c["type"] for c in conditions if c.get("status") == "True"}
+                          if "Failed" in states:
+                              raise SystemExit("nacos-config-init 失败，请检查 Job 日志")
+                          if "Complete" in states:
+                              print("Nacos 配置初始化已完成")
+                              break
+                      elif response.status == 404:
+                          if configs_available():
+                              print("初始化 Job 已清理，Nacos 四份配置均可读取")
+                              break
+                      elif response.status != 429 and response.status < 500:
+                          raise SystemExit(f"查询 nacos-config-init 失败，HTTP {response.status}")
+                  except (OSError, HTTPException, ValueError):
+                      print("暂时无法查询 nacos-config-init，稍后重试")
+                  finally:
+                      conn.close()
+                  time.sleep(5)
+          env:
+            - name: NACOS_USERNAME
+              valueFrom: {secretKeyRef: {name: nacos-auth, key: username}}
+            - name: NACOS_PASSWORD
+              valueFrom: {secretKeyRef: {name: nacos-auth, key: password}}
+          resources:
+            requests: {cpu: 10m, memory: 24Mi}
+            limits: {cpu: 100m, memory: 64Mi}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+            seccompProfile: {type: RuntimeDefault}
+          volumeMounts:
+            - {name: job-status, mountPath: /var/run/job-status, readOnly: true}
         -
           name: "prepare-resources"
-          image: "registry.home.arpa:5000/videoweb/vw_gateway:v0.1.0"
+          image: "registry.home.arpa:5000/videoweb/vw_gateway:v0.2.0"
           command:
             - "sh"
             - "-ec"

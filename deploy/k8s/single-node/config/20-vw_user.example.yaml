@@ -31,8 +31,12 @@ data:
     min_idle_conns: 2
     max_retries: 3
 registry:
-  consul:
-    address: consul.videoweb.svc.cluster.local:8500
-    scheme: http
+  nacos:
+    address: nacos.videoweb.svc.cluster.local:8848
+    namespace_id: public
+    group: VIDEOWEB
+    timeout: 5s
+    username: CHANGE_ME_NACOS_USERNAME
+    password: CHANGE_ME_NACOS_PASSWORD
 trace:
   endpoint: http://jaeger.videoweb.svc.cluster.local:14268/api/traces

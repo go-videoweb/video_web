@@ -23,7 +23,6 @@ import (
 )
 
 import (
-	_ "github.com/dtm-labs/driver-kratos"
 	_ "go.uber.org/automaxprocs"
 )
 
@@ -32,16 +31,20 @@ import (
 // wireApp init kratos application.
 func wireApp(confServer *conf.Server, confData *conf.Data, registry *conf.Registry, jwt *conf.JWT, email *conf.Email, trace *conf.Trace, service *conf.Service, dtm *conf.DTM, logger log.Logger) (*kratos.App, func(), error) {
 	grpcServer := server.NewGRPCServer(confServer, logger)
-	discovery := data.NewDiscovery(registry)
-	identityClient := userdata.NewUserIdentityClient(discovery, service)
-	userinfoClient := userdata.NewUserinfoClient(discovery, service)
-	captchaClient := userdata.NewCaptchaClient(discovery, service)
-	fileServiceClient := userdata.NewFileClient(discovery, service)
-	favoriteClient := userdata.NewFavoritesClient(discovery, service)
-	followClient := userdata.NewFollowClient(discovery, service)
-	clusterClient := data.NewRedisClusterClient(confData)
-	userdataData, cleanup, err := userdata.NewData(logger, identityClient, userinfoClient, captchaClient, fileServiceClient, favoriteClient, followClient, clusterClient, dtm)
+	namingRegistry, cleanup, err := data.NewNamingRegistry(registry)
 	if err != nil {
+		return nil, nil, err
+	}
+	identityClient := userdata.NewUserIdentityClient(namingRegistry, service)
+	userinfoClient := userdata.NewUserinfoClient(namingRegistry, service)
+	captchaClient := userdata.NewCaptchaClient(namingRegistry, service)
+	fileServiceClient := userdata.NewFileClient(namingRegistry, service)
+	favoriteClient := userdata.NewFavoritesClient(namingRegistry, service)
+	followClient := userdata.NewFollowClient(namingRegistry, service)
+	clusterClient := data.NewRedisClusterClient(confData)
+	userdataData, cleanup2, err := userdata.NewData(logger, identityClient, userinfoClient, captchaClient, fileServiceClient, favoriteClient, followClient, clusterClient)
+	if err != nil {
+		cleanup()
 		return nil, nil, err
 	}
 	captchaRepo := userdata.NewCaptchaRepo(logger, userdataData)
@@ -64,11 +67,18 @@ func wireApp(confServer *conf.Server, confData *conf.Data, registry *conf.Regist
 	favoritesRepo := userdata.NewFavoritesRepo(userdataData, favoriteClient, logger)
 	favoritesUsecase := userbiz.NewFavoritesUsecase(favoritesRepo, logger)
 	favoritesService := user.NewFavoritesService(favoritesUsecase, logger)
-	videoInfoClient := videodata.NewVideoInfoClient(discovery, service)
-	videoInteractClient := videodata.NewVideoInteractClient(discovery, service)
-	videoCommentClient := videodata.NewVideoCommentClient(discovery, service)
-	videodataData, cleanup2, err := videodata.NewData(logger, videoInfoClient, userinfoClient, videoInteractClient, videoCommentClient, clusterClient)
+	videoInfoClient := videodata.NewVideoInfoClient(namingRegistry, service)
+	videoInteractClient := videodata.NewVideoInteractClient(namingRegistry, service)
+	videoCommentClient := videodata.NewVideoCommentClient(namingRegistry, service)
+	sagaEndpoints, err := videodata.NewSagaEndpoints(dtm)
 	if err != nil {
+		cleanup2()
+		cleanup()
+		return nil, nil, err
+	}
+	videodataData, cleanup3, err := videodata.NewData(logger, videoInfoClient, userinfoClient, videoInteractClient, videoCommentClient, clusterClient, sagaEndpoints)
+	if err != nil {
+		cleanup2()
 		cleanup()
 		return nil, nil, err
 	}
@@ -82,9 +92,9 @@ func wireApp(confServer *conf.Server, confData *conf.Data, registry *conf.Regist
 	videoCommentUsecase := videobiz.NewVideoCommentUsecase(videoCommentRepo, logger)
 	commentService := video.NewVideoCommentService(videoCommentUsecase, logger)
 	httpServer := server.NewHTTPServer(confServer, jwt, captchaService, fileService, identityService, followService, clusterClient, infoService, favoritesService, videoInfoService, interactService, commentService, logger)
-	registrar := data.NewRegistrar(registry)
-	app := newApp(logger, grpcServer, httpServer, registrar)
+	app := newApp(logger, grpcServer, httpServer, namingRegistry)
 	return app, func() {
+		cleanup3()
 		cleanup2()
 		cleanup()
 	}, nil

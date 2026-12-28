@@ -1,0 +1,32 @@
+# 仅允许初始化容器查询本命名空间内指定的 Job。
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: nacos-config-reader
+  namespace: videoweb
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: nacos-config-reader
+  namespace: videoweb
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    resourceNames: ["nacos-config-init"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: nacos-config-reader
+  namespace: videoweb
+subjects:
+  - kind: ServiceAccount
+    name: nacos-config-reader
+    namespace: videoweb
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: nacos-config-reader

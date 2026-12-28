@@ -5,15 +5,13 @@ import (
 	"errors"
 	"io"
 	"net"
-	"net/http"
-	"net/http/httptest"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"async_service/internal/conf"
 	"github.com/go-kratos/kratos/v2/registry"
+	"util/retrytask"
 
 	amqp "github.com/rabbitmq/rabbitmq-amqp-go-client/pkg/rabbitmqamqp"
 	"google.golang.org/grpc"
@@ -55,7 +53,7 @@ func (c *testRabbitConnection) NewConsumer(ctx context.Context, queueName string
 
 // TestOpenRetryConsumerLifecycle 验证未启动、连接断开及停止后均不能建立消费订阅。
 func TestOpenRetryConsumerLifecycle(t *testing.T) {
-	d, err := NewData(testConfig("127.0.0.1:8500"))
+	d, err := NewData(testConfig(), &localUserDiscovery{endpoint: "grpc://127.0.0.1:9001"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,17 +73,17 @@ func TestOpenRetryConsumerLifecycle(t *testing.T) {
 	}
 }
 
-// testConfig 提供独立测试配置，所有地址均由当前测试的本地服务提供。
-func testConfig(consulAddress string) *conf.Bootstrap {
+// testConfig 提供独立测试配置，实际端点由测试注入到服务发现和拨号函数。
+func testConfig() *conf.Bootstrap {
 	return &conf.Bootstrap{
-		Registry: &conf.Registry{Consul: &conf.Registry_Consul{Address: consulAddress, Scheme: "http"}},
+		Registry: &conf.Registry{Nacos: &conf.Registry_Nacos{Address: "127.0.0.1:8848"}},
 		Rabbit:   &conf.Rabbit{Host: "127.0.0.1", Port: "5672", Username: "test", Password: "test-password", Vhost: "video_web"},
 	}
 }
 
 // TestRabbitURI 验证特殊字符和 IPv6 不会破坏密码及 vhost 的编码。
 func TestRabbitURI(t *testing.T) {
-	c := testConfig("127.0.0.1:8500").Rabbit
+	c := testConfig().Rabbit
 	c.Host = "::1"
 	c.Username = "user@name"
 	c.Password = "p:a/ss?#%"
@@ -108,44 +106,50 @@ func TestRabbitURI(t *testing.T) {
 
 // TestConfigValidation 验证空配置、非法端口及非法超时在联网前被拒绝。
 func TestConfigValidation(t *testing.T) {
-	if _, err := NewData(nil); err == nil {
+	discovery := &localUserDiscovery{endpoint: "grpc://127.0.0.1:9001"}
+	if _, err := NewData(nil, discovery); err == nil {
 		t.Fatal("nil 配置未被拒绝")
 	}
-	c := testConfig("127.0.0.1:8500")
+	c := testConfig()
+	if _, err := NewData(c, nil); err == nil {
+		t.Fatal("缺少服务发现客户端未被拒绝")
+	}
 	c.Rabbit.Port = "65536"
-	if _, err := NewData(c); err == nil {
+	if _, err := NewData(c, discovery); err == nil {
 		t.Fatal("非法端口未被拒绝")
 	}
 	c.Rabbit.Port = "5672"
 	c.Rabbit.DialTimeout = durationpb.New(-time.Second)
-	if _, err := NewData(c); err == nil {
+	if _, err := NewData(c, discovery); err == nil {
 		t.Fatal("负超时未被拒绝")
 	}
 }
 
 // TestDataLifecycle 验证启动检查、服务发现、重复启动及按截止时间单次关闭。
 func TestDataLifecycle(t *testing.T) {
-	consul := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/v1/status/leader":
-			_, _ = w.Write([]byte(`"127.0.0.1:8300"`))
-		case "/v1/health/service/videoweb.user.service":
-			_, _ = w.Write([]byte(`[{"Service":{"ID":"test-user","Service":"videoweb.user.service","TaggedAddresses":{"grpc":{"Address":"grpc://127.0.0.1:9001"}}}}]`))
-		default:
-			t.Errorf("意外的 Consul 请求: %s", r.URL.Path)
-			http.NotFound(w, r)
+	checks := 0
+	discovery := &startupDiscovery{getService: func(ctx context.Context, name string) ([]*registry.ServiceInstance, error) {
+		checks++
+		if name != retrytask.UserService {
+			t.Errorf("启动检查发现了错误的服务 %q", name)
 		}
-	}))
-	defer consul.Close()
-	d, err := NewData(testConfig(strings.TrimPrefix(consul.URL, "http://")))
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 5*time.Second {
+			t.Error("发现检查缺少配置限定的超时")
+		}
+		return []*registry.ServiceInstance{{ID: "test-user", Name: name, Endpoints: []string{"grpc://127.0.0.1:9001"}}}, nil
+	}}
+	d, err := NewData(testConfig(), discovery)
 	if err != nil {
 		t.Fatal(err)
 	}
 	connection := &testRabbitConnection{}
 	var rpcConnection *grpc.ClientConn
 	identityDials := 0
-	d.dialIdentity = func(ctx context.Context, discovery registry.Discovery, timeout time.Duration) (*grpc.ClientConn, error) {
+	d.dialIdentity = func(ctx context.Context, dialDiscovery registry.Discovery, timeout time.Duration) (*grpc.ClientConn, error) {
 		identityDials++
+		if dialDiscovery != discovery {
+			t.Error("RPC 客户端没有复用启动检查使用的发现客户端")
+		}
 		if timeout != 2*time.Minute {
 			t.Error("默认 RPC 超时不正确")
 		}
@@ -173,12 +177,8 @@ func TestDataLifecycle(t *testing.T) {
 	if identityDials != 1 {
 		t.Fatal("重复启动建立了额外 RPC 客户端")
 	}
-	instances, err := d.Discovery.GetService(context.Background(), "videoweb.user.service")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(instances) != 1 || instances[0].Endpoints[0] != "grpc://127.0.0.1:9001" {
-		t.Fatal("服务发现结果不正确")
+	if checks != 1 {
+		t.Fatal("未执行发现检查或重复启动再次发起了检查")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
@@ -200,18 +200,25 @@ func TestDataLifecycle(t *testing.T) {
 	}
 }
 
-// TestStartupFailure 验证 Consul 失败时不连接 RabbitMQ，认证错误不泄露密码。
+// startupDiscovery 通过可控查询结果验证异步服务如何处理启动检查。
+type startupDiscovery struct {
+	registry.Discovery
+	getService func(context.Context, string) ([]*registry.ServiceInstance, error)
+}
+
+// GetService 转发启动检查使用的用户服务查询。
+func (d *startupDiscovery) GetService(ctx context.Context, name string) ([]*registry.ServiceInstance, error) {
+	return d.getService(ctx, name)
+}
+
+// TestStartupFailure 验证发现失败或没有用户实例时不连接 RabbitMQ，认证错误不泄露密码。
 func TestStartupFailure(t *testing.T) {
-	var ready atomic.Bool
-	consul := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !ready.Load() {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		_, _ = w.Write([]byte(`"127.0.0.1:8300"`))
-	}))
-	defer consul.Close()
-	d, err := NewData(testConfig(strings.TrimPrefix(consul.URL, "http://")))
+	var instances []*registry.ServiceInstance
+	queryErr := errors.New("secret=test-password")
+	discovery := &startupDiscovery{getService: func(context.Context, string) ([]*registry.ServiceInstance, error) {
+		return instances, queryErr
+	}}
+	d, err := NewData(testConfig(), discovery)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,16 +228,43 @@ func TestStartupFailure(t *testing.T) {
 		dials++
 		return nil, errors.New("secret=test-password")
 	}
-	if err := d.Start(context.Background()); err == nil {
-		t.Fatal("Consul 检查失败未被传出")
+	for _, scenario := range []string{"发现查询失败", "缺少用户实例"} {
+		err = d.Start(context.Background())
+		if err == nil || strings.Contains(err.Error(), "test-password") {
+			t.Fatalf("%s时启动错误缺失或泄露密码: %v", scenario, err)
+		}
+		queryErr = nil
 	}
 	if dials != 0 {
-		t.Fatal("Consul 失败后仍连接 RabbitMQ")
+		t.Fatal("用户服务发现失败后仍连接 RabbitMQ")
 	}
-	ready.Store(true)
+	instances = []*registry.ServiceInstance{{Endpoints: []string{"grpc://127.0.0.1:9001"}}}
 	err = d.Start(context.Background())
-	if err == nil || strings.Contains(err.Error(), "test-password") {
+	if dials != 1 || err == nil || strings.Contains(err.Error(), "test-password") {
 		t.Fatal("连接错误缺失或泄露密码")
+	}
+}
+
+// TestDiscoveryTimeout 验证发现检查使用配置期限，并拒绝截止后的结果。
+func TestDiscoveryTimeout(t *testing.T) {
+	config := testConfig()
+	config.Registry.Nacos.Timeout = durationpb.New(20 * time.Millisecond)
+	discovery := &startupDiscovery{getService: func(ctx context.Context, name string) ([]*registry.ServiceInstance, error) {
+		<-ctx.Done()
+		return []*registry.ServiceInstance{{Name: name}}, nil
+	}}
+	d, err := NewData(config, discovery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.dial = func(context.Context, string, time.Duration) (rabbitConnection, error) {
+		t.Fatal("发现查询超过期限后仍连接 RabbitMQ")
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := d.Start(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("未返回发现超时: %v", err)
 	}
 }
 

@@ -2,9 +2,12 @@
 
 import copy
 import importlib.util
+import json
+import os
 import re
 import unittest
 from pathlib import Path
+from unittest.mock import MagicMock, Mock, patch
 
 
 ROOT = Path(__file__).resolve().parent
@@ -199,7 +202,7 @@ class LocalPathStorageTests(unittest.TestCase):
             self.assertEqual(document["metadata"]["namespace"], "videoweb")
         secret = next(doc for doc in CHECKS.load_documents(ROOT / "01-secrets.example.yaml") if doc["metadata"]["name"] == "mysql-auth")
         self.assertEqual(secret["metadata"]["namespace"], "videoweb")
-        self.assertEqual(set(secret["stringData"]), {"root-password", "app-password"})
+        self.assertEqual(set(secret["stringData"]), {"root-password", "app-password", "dtm-password"})
         pod = self.mysql["spec"]["template"]["spec"]
         self.assertEqual(self.mysql["spec"]["serviceName"], "mysql-headless")
         bootstrap = next(volume for volume in pod["volumes"] if volume["name"] == "bootstrap")
@@ -243,6 +246,164 @@ class LocalPathStorageTests(unittest.TestCase):
                 claim,
             )
 
+    def test_nacos_job_blocks_only_backend_startup(self):
+        """四个后端必须等待配置完成，发布者和 Nacos 自身须能独立启动。"""
+        output = CHECKS.run_check(["kubectl", "kustomize", str(ROOT)])
+        docs = list(CHECKS.yaml.load_all(output, Loader=CHECKS.UniqueKeyLoader))
+        # 单份 YAML 部署和整套渲染都必须包含相同的等待逻辑。
+        for path in ("20-vw-user.yaml", "21-vw-video.yaml", "22-vw-gateway.yaml", "23-async-service.yaml"):
+            source = next(d for d in CHECKS.load_documents(ROOT / path) if d["kind"] == "Deployment")
+            pod = source["spec"]["template"]["spec"]
+            self.assertEqual(pod["initContainers"][0]["name"], "wait-for-nacos-config", path)
+            self.assertEqual(pod["serviceAccountName"], "nacos-config-reader", path)
+        waiting = set()
+        wait_scripts = set()
+        for doc in docs:
+            if doc["kind"] not in ("Deployment", "StatefulSet", "Job"):
+                continue
+            pod = doc["spec"]["template"]["spec"]
+            readers = [c for c in pod.get("initContainers", []) if c["name"] == "wait-for-nacos-config"]
+            if readers:
+                waiting.add(doc["metadata"]["name"])
+                self.assertEqual(pod["serviceAccountName"], "nacos-config-reader")
+                self.assertEqual(len(readers), 1)
+                self.assertIn("job-status", [v["name"] for v in pod["volumes"]])
+                wait_scripts.add(readers[0]["args"][0])
+                credentials = {entry["name"]: entry["valueFrom"]["secretKeyRef"] for entry in readers[0]["env"]}
+                self.assertEqual(credentials, {
+                    "NACOS_USERNAME": {"name": "nacos-auth", "key": "username"},
+                    "NACOS_PASSWORD": {"name": "nacos-auth", "key": "password"},
+                })
+        self.assertEqual(waiting, {"vw-user", "vw-video", "vw-gateway", "async-service"})
+        self.assertEqual(len(wait_scripts), 1)
+        job = next(d for d in docs if d["kind"] == "Job" and d["metadata"]["name"] == "nacos-config-init")
+        for name in ("nacos-config-init", "redis-single-init", "kibana-auth-init"):
+            init_job = next(d for d in docs if d["kind"] == "Job" and d["metadata"]["name"] == name)
+            self.assertEqual(init_job["spec"]["ttlSecondsAfterFinished"], 3600)
+        role = next(d for d in docs if d["kind"] == "Role" and d["metadata"]["name"] == "nacos-config-reader")
+        self.assertEqual(role["rules"], [{
+            "apiGroups": ["batch"], "resources": ["jobs"], "verbs": ["get"],
+            "resourceNames": [job["metadata"]["name"]],
+        }])
+
+    def test_nacos_job_bootstraps_admin_before_login(self):
+        """空库必须先初始化管理员，已有管理员与自定义账号直接登录。"""
+        job = CHECKS.load_documents(ROOT / "13-nacos-init.yaml")[0]
+        script = job["spec"]["template"]["spec"]["containers"][0]["args"][0]
+        for username, needs_admin in (("nacos", True), ("nacos", False), ("videoweb", False)):
+            with self.subTest(username=username, needs_admin=needs_admin):
+                scope = {"__name__": "nacos_init_test"}
+                exec(compile(script, "13-nacos-init.yaml", "exec"), scope)
+                initialized = not needs_admin
+                calls = []
+
+                def request(path, *, form=None):
+                    nonlocal initialized
+                    calls.append(path.rsplit("/", 1)[-1])
+                    if path == "/v1/console/server/state":
+                        return 200, {"auth_admin_request": str(not initialized).lower()}
+                    if path == "/v1/auth/users/admin":
+                        self.assertFalse(initialized)
+                        self.assertEqual(form, {"password": "test-password"})
+                        initialized = True
+                        return 200, {"username": "nacos"}
+                    self.assertEqual(path, "/v1/auth/users/login")
+                    self.assertEqual(form, {"username": username, "password": "test-password"})
+                    if not initialized:
+                        raise OSError("HTTP 500")
+                    return 200, {"accessToken": "test-token"}
+
+                scope["request"] = request
+                with patch.dict(os.environ, NACOS_USERNAME=username, NACOS_PASSWORD="test-password"):
+                    self.assertEqual(scope["login"](), "test-token")
+                expected = ["state"] if username == "nacos" else []
+                if needs_admin:
+                    expected.append("admin")
+                self.assertEqual(calls, expected + ["login"])
+
+    def test_nacos_job_waits_for_published_config(self):
+        """发布后的短暂缺失应等待缓存更新，真实内容差异仍交由调用者检查。"""
+        job = CHECKS.load_documents(ROOT / "13-nacos-init.yaml")[0]
+        script = job["spec"]["template"]["spec"]["containers"][0]["args"][0]
+        scope = {"__name__": "nacos_init_test"}
+        exec(compile(script, "13-nacos-init.yaml", "exec"), scope)
+        params = {"dataId": "vw_user.yaml", "group": "VIDEOWEB_CONFIG"}
+        for responses, expected, sleeps in (
+            ([None, None, "expected\n"], "expected\n", 2),
+            (["expected\n"], "expected\n", 0),
+            (["different\n"], "different\n", 0),
+        ):
+            with self.subTest(responses=responses):
+                reader = Mock(side_effect=responses)
+                scope["read_config"] = reader
+                with patch.object(scope["time"], "sleep") as sleep:
+                    self.assertEqual(scope["read_published_config"](params), expected)
+                self.assertEqual(sleep.call_count, sleeps)
+                self.assertEqual(reader.call_count, len(responses))
+                reader.assert_called_with(params)
+
+        scope["read_config"] = Mock(return_value=None)
+        with patch.object(scope["time"], "sleep") as sleep:
+            with self.assertRaises(OSError):
+                scope["read_published_config"](params)
+        self.assertEqual(scope["read_config"].call_count, 10)
+        self.assertEqual(sleep.call_count, 9)
+
+    def test_nacos_wait_requires_all_configs_after_job_cleanup(self):
+        """Job 已清理时须能认证并读取全部配置，缺失或异常响应继续等待。"""
+        deployment = CHECKS.load_documents(ROOT / "23-async-service.yaml")[0]
+        script = deployment["spec"]["template"]["spec"]["initContainers"][0]["args"][0]
+        scope = {}
+        exec(compile(script.split('auth = Path(')[0], "nacos_wait", "exec"), scope)
+        login = (200, {"accessToken": "test-token"})
+        config = (200, {"code": 0, "data": "config: {}\n"})
+        cases = [([login] + [config] * 4, True), ([(403, {})], False)]
+        for bad in ((404, {"code": 20004}), (200, {"code": 0, "data": ""}),
+                    (200, {"code": 0, "data": None}), (200, {"code": 123}), (500, {})):
+            cases.append(([login] + [config] * 3 + [bad], False))
+        for replies, expected in cases:
+            with self.subTest(replies=replies):
+                request = Mock(side_effect=replies)
+                scope["nacos_request"] = request
+                with patch.dict(os.environ, NACOS_USERNAME="test-user", NACOS_PASSWORD="test-password"):
+                    self.assertEqual(scope["configs_available"](), expected)
+                if expected:
+                    self.assertEqual([call.args[1]["dataId"] for call in request.call_args_list[1:]],
+                                     [name + ".yaml" for name in ("vw_user", "vw_video", "vw_gateway", "async_service")])
+
+    def test_nacos_wait_observes_job_state_before_fallback(self):
+        """存在的运行中或失败 Job 不走配置兜底，仅 404 验证远程配置。"""
+        deployment = CHECKS.load_documents(ROOT / "23-async-service.yaml")[0]
+        script = deployment["spec"]["template"]["spec"]["initContainers"][0]["args"][0]
+        prefix, waiter = script.split('auth = Path(', 1)
+        for status, state, available, outcome in (
+            (200, "Complete", False, "ready"), (200, "Failed", True, "failed"),
+            (200, "", True, "waiting"), (404, "", True, "ready"),
+            (404, "", False, "waiting"), (403, "", True, "failed"),
+        ):
+            with self.subTest(status=status, state=state, available=available):
+                scope = {}
+                exec(compile(prefix, "nacos_wait", "exec"), scope)
+                response = Mock(status=status)
+                response.read.return_value = json.dumps({"status": {"conditions": [
+                    {"type": state, "status": "True"},
+                ]}}).encode()
+                connection = Mock()
+                connection.getresponse.return_value = response
+                scope["HTTPSConnection"] = Mock(return_value=connection)
+                scope["Path"] = MagicMock()
+                scope["configs_available"] = Mock(return_value=available)
+                with patch.object(scope["ssl"], "create_default_context"), \
+                        patch.object(scope["time"], "sleep", side_effect=RuntimeError("waiting")):
+                    if outcome == "ready":
+                        exec('auth = Path(' + waiter, scope)
+                    else:
+                        error = SystemExit if outcome == "failed" else RuntimeError
+                        with self.assertRaises(error):
+                            exec('auth = Path(' + waiter, scope)
+                self.assertEqual(scope["configs_available"].call_count, int(status == 404))
+                connection.close.assert_called_once()
+
     def test_default_http_only_exposes_frontend(self):
         """临时明文入口只有一个外部端口，且不代理或获准访问管理后端。"""
         output = CHECKS.run_check(["kubectl", "kustomize", str(ROOT)])
@@ -269,7 +430,7 @@ class LocalPathStorageTests(unittest.TestCase):
             re.findall(r"(?m)^\s*proxy_pass\s+([^;]+);", config),
             ["http://vw-frontend.videoweb.svc.cluster.local:80"],
         )
-        for service_name in ("kibana", "consul"):
+        for service_name in ("kibana",):
             policy = resources[("NetworkPolicy", f"videoweb-{service_name}-from-nginx")]
             self.assertEqual(policy["spec"]["ingress"], [])
 

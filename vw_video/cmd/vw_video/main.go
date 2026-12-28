@@ -5,15 +5,15 @@ import (
 	"github.com/go-kratos/kratos/v2/registry"
 	"os"
 	"util/monitor"
+	"util/naming"
 	"vw_video/internal/conf"
 
 	"github.com/go-kratos/kratos/v2"
-	"github.com/go-kratos/kratos/v2/config"
-	"github.com/go-kratos/kratos/v2/config/file"
 	"github.com/go-kratos/kratos/v2/log"
 	"github.com/go-kratos/kratos/v2/middleware/tracing"
 	"github.com/go-kratos/kratos/v2/transport/grpc"
 	_ "go.uber.org/automaxprocs"
+	"util/remoteconfig"
 )
 
 // go build -ldflags "-X main.Version=x.y.z"
@@ -32,7 +32,7 @@ func init() {
 	flag.StringVar(&flagconf, "conf", "../../configs/config.yaml", "config path, eg: -conf config.yaml")
 }
 
-func newApp(logger log.Logger, gs *grpc.Server, consulRegistrar registry.Registrar) *kratos.App {
+func newApp(logger log.Logger, gs *grpc.Server, registrar registry.Registrar) *kratos.App {
 	return kratos.New(
 		kratos.ID(id),
 		kratos.Name(Name),
@@ -42,7 +42,7 @@ func newApp(logger log.Logger, gs *grpc.Server, consulRegistrar registry.Registr
 		kratos.Server(
 			gs,
 		),
-		kratos.Registrar(consulRegistrar),
+		kratos.Registrar(registrar),
 	)
 }
 
@@ -57,27 +57,30 @@ func main() {
 		"trace.id", tracing.TraceID(),
 		"span.id", tracing.SpanID(),
 	)
-	c := config.New(
-		config.WithSource(
-			file.NewSource(flagconf),
-		),
-	)
-	defer c.Close()
-
-	if err := c.Load(); err != nil {
-		panic(err)
-	}
-
+	// 完整配置先于依赖装配，运行期刷新只发布新快照。
 	var bc conf.Bootstrap
-	if err := c.Scan(&bc); err != nil {
+	configs, err := remoteconfig.Open("vw_video", flagconf, logger, &bc, conf.Validate)
+	if err != nil {
 		panic(err)
 	}
+	defer configs.Close()
 
 	if err := monitor.SetTracerProvider(bc.Trace.Endpoint, Name); err != nil {
 		panic(err)
 	}
 
-	app, cleanup, err := wireApp(bc.Server, bc.Data, bc.Registry, bc.Service, logger)
+	nacos := bc.GetRegistry().GetNacos()
+	namingRegistry, closeNaming, err := naming.New(naming.Config{
+		Address: nacos.GetAddress(), NamespaceID: nacos.GetNamespaceId(),
+		Group: nacos.GetGroup(), Timeout: nacos.GetTimeout().AsDuration(),
+		Username: nacos.GetUsername(), Password: nacos.GetPassword(),
+	})
+	if err != nil {
+		panic(err)
+	}
+	defer closeNaming()
+
+	app, cleanup, err := wireApp(bc.Server, bc.Data, namingRegistry, bc.Service, logger)
 	if err != nil {
 		panic(err)
 	}

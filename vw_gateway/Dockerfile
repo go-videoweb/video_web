@@ -2,6 +2,9 @@
 FROM --platform=$BUILDPLATFORM golang:1.25-bookworm AS builder
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
+# Go 依赖下载默认使用国内代理，可通过构建参数覆盖。
+ARG GO_PROXY=https://goproxy.cn,https://proxy.golang.org,direct
+ARG GO_BUILD_VERBOSE=false
 WORKDIR /workspace
 COPY util ./util
 COPY vw_user ./vw_user
@@ -9,8 +12,9 @@ COPY vw_video ./vw_video
 COPY vw_gateway ./vw_gateway
 WORKDIR /workspace/vw_gateway
 # 只编译当前服务入口；保留源码路径供 runtime.Caller 定位资源。
-RUN CGO_ENABLED=0 GOOS="$TARGETOS" GOARCH="$TARGETARCH" \
-    go build -mod=readonly -o /out/service ./cmd/vw_gateway
+RUN if [ "$GO_BUILD_VERBOSE" = true ]; then set -- -v -x; fi; \
+    GOPROXY="$GO_PROXY" CGO_ENABLED=0 GOOS="$TARGETOS" GOARCH="$TARGETARCH" \
+    go build "$@" -mod=readonly -o /out/service ./cmd/vw_gateway
 
 FROM debian:bookworm-slim
 RUN apt-get update \

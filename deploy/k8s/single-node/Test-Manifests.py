@@ -60,8 +60,7 @@ def run_check(command, source=None):
 STORAGE_VOLUMES = {
     "mysql": {"data": "mysql-data"},
     "redis": {"data": "redis-data"},
-    "consul": {"data": "consul-data"},
-    "dtm": {"data": "dtm-data"},
+    "nacos": {"data": "nacos-data"},
     "rabbitmq": {"data": "rabbitmq-data"},
     "elasticsearch": {"data": "elasticsearch-data"},
     "mongodb": {"data": "mongodb-data", "keyfile": "mongodb-keyfile"},
@@ -78,7 +77,6 @@ NGINX_LABELS = {
 NGINX_BACKENDS = {
     "frontend": ("app", "vw-frontend", 8080),
     "kibana": ("app.kubernetes.io/name", "kibana", 5601),
-    "consul": ("app.kubernetes.io/name", "consul", 8500),
 }
 
 
@@ -109,6 +107,16 @@ def validate_local_storage(document):
         if name in ("vw-frontend", "videoweb-nginx") and volume == {"name": "temp", "emptyDir": {}}:
             # Nginx 以只读根文件系统运行，启动配置和缓冲文件写入临时目录。
             require({"name": "temp", "mountPath": "/tmp"} in pod["containers"][0]["volumeMounts"], f"Nginx writable /tmp: {name}")
+            continue
+        if volume["name"] == "job-status" and name in ("vw-user", "vw-video", "vw-gateway", "async-service"):
+            # 等待容器只需要短期令牌和 API 的 CA，禁止投影其他 Secret 或给业务容器挂载。
+            require(volume == {"name": "job-status", "projected": {"sources": [
+                {"serviceAccountToken": {"path": "token", "expirationSeconds": 600}},
+                {"configMap": {"name": "kube-root-ca.crt", "items": [{"key": "ca.crt", "path": "ca.crt"}]}},
+            ]}}, f"Unexpected Job credentials: {name}")
+            readers = [c["name"] for c in pod["containers"] + pod.get("initContainers", [])
+                       for m in c.get("volumeMounts", []) if m["name"] == "job-status"]
+            require(readers == ["wait-for-nacos-config"], f"Job token exposed: {name}")
             continue
         sources = set(volume) - {"name"}
         require(len(sources) == 1 and sources <= {"persistentVolumeClaim", "secret", "configMap"}, f"Non-PVC storage source: {name}/{volume['name']}")
@@ -203,7 +211,7 @@ def main():
         ]
         require(len(matches) == 1, f"Generated ConfigMap: {name}")
         expected = {
-            Path(file).name: (ROOT / file).read_text(encoding="utf-8")
+            Path(file).name: (ROOT / file).read_bytes().decode("utf-8")
             for file in generator["files"]
         }
         require(matches[0]["data"] == expected, f"Generated ConfigMap content: {name}")
@@ -213,8 +221,8 @@ def main():
     require(set(identities) == {(doc["kind"], doc["metadata"].get("namespace"), doc["metadata"]["name"]) for doc in rendered}, "Kustomize namespace/resource mismatch")
     # 生成结果必须包含完整的初始化文件，并按脚本约定分到两个挂载目录。
     for name, init_files in {
-        "mysql-bootstrap": ("01-databases.sh", "02-videoweb.sh", "03-dtm-barrier.sh"),
-        "mysql-schema-sql": ("videoweb_init.sql", "dtm_barrier_init.sql"),
+        "mysql-bootstrap": ("01-databases.sh", "02-videoweb.sh", "03-dtm.sh"),
+        "mysql-schema-sql": ("videoweb_init.sql", "dtm_barrier_init.sql", "dtm_init.sql"),
     }.items():
         doc = next(doc for doc in rendered if (doc["kind"], doc["metadata"].get("namespace"), doc["metadata"]["name"]) == ("ConfigMap", "videoweb", name))
         expected = {file: (ROOT / "mysql-init" / file).read_text(encoding="utf-8") for file in init_files}
@@ -339,13 +347,18 @@ def main():
         name = doc["metadata"]["name"]
         spec = doc["spec"]
         pod = spec["template"]["spec"]
+        module = name.replace("-", "_")
+        if module in APP_CONFIG_FILES:
+            image = f"registry.home.arpa:5000/videoweb/{module}:v0.2.0"
+            require(any(c["name"] == name and c["image"] == image for c in pod["containers"]), f"Backend image: {name}")
+            if module != "async_service":
+                require(any(c["name"] == "prepare-resources" and c["image"] == image for c in pod["initContainers"]), f"Resource preparation image: {name}")
         if name == "videoweb-nginx":
             require(any(volume.get("configMap", {}).get("name") == nginx_config for volume in pod.get("volumes", [])), "Nginx must mount the generated configuration")
         require(pod.get("automountServiceAccountToken") is False, f"Unnecessary API token: {name}")
         require(not pod.get("hostNetwork") and not pod.get("hostPID"), f"Host namespace: {name}")
         if name in ("vw-user", "vw-video", "vw-gateway"):
-            require(spec["replicas"] == 1 and spec["strategy"]["type"] == "Recreate", f"Fixed Consul ID: {name}")
-            require(any(env.get("name") == "CONSUL_HTTP_ADDR" and env.get("value") == "http://consul.videoweb.svc.cluster.local:8500" for env in pod["containers"][0]["env"]), f"Default Consul resolver: {name}")
+            require(spec["replicas"] == 1 and spec["strategy"]["type"] == "Recreate", f"Single service replica: {name}")
         if doc["kind"] == "StatefulSet":
             require(("Service", doc["metadata"]["namespace"], spec["serviceName"]) in identities, f"Headless service: {name}")
         volumes = {volume["name"]: volume for volume in pod.get("volumes", [])}
@@ -381,19 +394,49 @@ def main():
     for name, config in configs.items():
         redis = config["data"]["redis_cluster"]
         require(redis["host"] == "redis-0.redis-headless.videoweb.svc.cluster.local" and redis["port"] == ["6379"], f"Redis client contract: {name}")
-        require(config["registry"]["consul"]["address"] == "consul.videoweb.svc.cluster.local:8500", f"Consul config: {name}")
+        require(config["registry"]["nacos"]["address"] == "nacos.videoweb.svc.cluster.local:8848", f"Nacos config: {name}")
         require(config["trace"]["endpoint"] == "http://jaeger.videoweb.svc.cluster.local:14268/api/traces", f"Tracing config: {name}")
     require("dtm_config" in configs["vw_gateway"]["dtm"], "Nested DTM protobuf config")
-    require(configs["vw_gateway"]["dtm"]["dtm_config"]["target"] == "discovery:///dtm", "Registered DTM service name")
-    require(configs["vw_gateway"]["dtm"]["dtm_config"]["endpoint"] == "grpc://dtm.videoweb.svc.cluster.local:36790", "DTM endpoint")
+    dtm_config = configs["vw_gateway"]["dtm"]["dtm_config"]
+    require(dtm_config["user_endpoint"] == "vw-user.videoweb.svc.cluster.local:9001", "DTM user callback")
+    require(dtm_config["video_endpoint"] == "vw-video.videoweb.svc.cluster.local:9002", "DTM video callback")
+    nacos_service = next(doc for doc in rendered if doc["kind"] == "Service" and doc["metadata"]["name"] == "nacos")
+    require(nacos_service["spec"].get("type", "ClusterIP") == "ClusterIP", "Nacos internal service")
+    require({port["port"] for port in nacos_service["spec"]["ports"]} == {8848, 9848}, "Nacos client API and gRPC ports")
+    require(configs["vw_gateway"]["dtm"]["dtm_config"]["target"] == "dtm.videoweb.svc.cluster.local:36790", "DTM coordinator Service")
     for name in ("vw_user", "vw_video"):
         mysql = configs[name]["data"]["mysql"]
         require(mysql["database"] == "videoweb", f"Unified MySQL database: {name}")
         require(mysql["host"] == "mysql.videoweb.svc.cluster.local" and mysql["port"] == "3306", f"MySQL endpoint: {name}")
-    # 异步服务不需要数据库或监听端口，只通过 RabbitMQ 和 Consul 调用注销续办 RPC。
+    # DTM 和启动检查使用同一份 MySQL 凭据，协调表随 MySQL 初始化。
+    dtm = next(doc for doc in workloads if doc["metadata"]["name"] == "dtm")
+    dtm_pod = dtm["spec"]["template"]["spec"]
+    dtm_env = {entry["name"]: entry for entry in dtm_pod["containers"][0]["env"]}
+    for field, value in {
+        "STORE_DRIVER": "mysql",
+        "STORE_HOST": "mysql.videoweb.svc.cluster.local",
+        "STORE_PORT": "3306",
+        "STORE_USER": "dtm",
+        "STORE_DB": "dtm",
+        "LOG_LEVEL": "warn",
+    }.items():
+        require(dtm_env[field].get("value") == value, f"DTM MySQL config: {field}")
+    mysql = next(doc for doc in workloads if doc["metadata"]["name"] == "mysql")
+    mysql_env = {entry["name"]: entry for entry in mysql["spec"]["template"]["spec"]["containers"][0]["env"]}
+    dtm_wait = next(c for c in dtm_pod["initContainers"] if c["name"] == "wait-for-dtm-mysql")
+    wait_env = {entry["name"]: entry for entry in dtm_wait["env"]}
+    expected_credential = {"name": "mysql-auth", "key": "dtm-password"}
+    for env in (mysql_env["MYSQL_DTM_PASSWORD"], wait_env["MYSQL_PWD"], dtm_env["STORE_PASSWORD"]):
+        require(env["valueFrom"]["secretKeyRef"] == expected_credential, "DTM MySQL credential mismatch")
+    dtm_ddl = (ROOT / "mysql-init" / "dtm_init.sql").read_text(encoding="utf-8")
+    for table in ("trans_global", "trans_branch_op", "kv"):
+        require(re.search(rf"^CREATE TABLE IF NOT EXISTS dtm\.{table}\b", dtm_ddl, re.IGNORECASE | re.MULTILINE), f"Missing DTM table: {table}")
+        require(f"FROM {table} LIMIT 0" in dtm_wait["command"][2], f"Missing readiness SQL: {table}")
+    require(not re.search(r"^\s*DROP\s", dtm_ddl, re.IGNORECASE | re.MULTILINE), "Destructive DTM bootstrap SQL")
+    # 异步服务不需要数据库或监听端口，只通过 RabbitMQ 和 Nacos 调用注销续办 RPC。
     worker_config = load_documents(ROOT / "config" / APP_CONFIG_FILES["async_service"])[0]
     configs["async_service"] = worker_config
-    require(worker_config["registry"]["consul"]["address"] == configs["vw_user"]["registry"]["consul"]["address"], "Async Consul config")
+    require(worker_config["registry"]["nacos"]["address"] == configs["vw_user"]["registry"]["nacos"]["address"], "Async Nacos config")
     require(worker_config["trace"]["endpoint"] == "http://jaeger.videoweb.svc.cluster.local:14268/api/traces", "Async tracing endpoint")
     require(worker_config["rabbit"] == configs["vw_user"]["data"]["rabbit"], "Retry producer/consumer connection mismatch")
     require(worker_config["rabbit"]["host"] == "rabbitmq.videoweb.svc.cluster.local", "Async RabbitMQ address")
@@ -402,7 +445,6 @@ def main():
     worker = next(doc for doc in workloads if doc["metadata"]["name"] == "async-service")
     require(worker["spec"]["strategy"]["type"] == "Recreate", "Async update strategy")
     container = worker["spec"]["template"]["spec"]["containers"][0]
-    require(container["image"] == "registry.home.arpa:5000/videoweb/async_service:v0.1.0", "Async image")
     require("command" not in container, "Async must use the image ENTRYPOINT")
     require(container["args"] == ["-conf", "/etc/videoweb/config.yaml"], "Async config path")
     require(not container.get("ports"), "Async has no listening ports")
