@@ -5,6 +5,7 @@ import (
 	"errors"
 	"github.com/go-kratos/kratos/v2/log"
 	"io"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,84 @@ import (
 	interact "vw_video/api/v1/interact"
 	"vw_video/internal/data/dal/model"
 )
+
+type commentWriteRepo struct {
+	VideoCommentRepo
+	inserted *model.Comment
+}
+
+func (*commentWriteRepo) GetRootIDByParentID(context.Context, int64, int64) (int64, error) {
+	return 0, nil
+}
+
+func (r *commentWriteRepo) InsertComment(_ context.Context, comment *model.Comment) (int64, error) {
+	r.inserted = comment
+	return 42, nil
+}
+
+func (*commentWriteRepo) AddVideoHotAndCntCommentsByComment(context.Context, int64) error {
+	return nil
+}
+
+type commentLookupTransport func(*http.Request) (*http.Response, error)
+
+func (f commentLookupTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestCreateCommentFallsBackWhenGeolocationUnavailable(t *testing.T) {
+	parent, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	parentDeadline, _ := parent.Deadline()
+	var lookupCalls int
+	original := http.DefaultClient
+	t.Cleanup(func() { http.DefaultClient = original })
+	http.DefaultClient = &http.Client{Transport: commentLookupTransport(func(req *http.Request) (*http.Response, error) {
+		lookupCalls++
+		deadline, ok := req.Context().Deadline()
+		if !ok || !deadline.Before(parentDeadline) {
+			t.Fatal("geolocation deadline must be earlier than the comment deadline")
+		}
+		if lookupCalls == 1 {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(`{"status":"fail","message":"reserved range"}`)),
+			}, nil
+		}
+		<-req.Context().Done()
+		return nil, req.Context().Err()
+	})}
+
+	for _, tc := range []struct {
+		name  string
+		ip    string
+		calls int
+	}{
+		{name: "loopback", ip: "127.0.0.1", calls: 0},
+		{name: "carrier grade NAT", ip: "100.64.0.1", calls: 0},
+		{name: "provider rejection", ip: "8.8.8.8", calls: 1},
+		{name: "provider timeout", ip: "8.8.8.8", calls: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &commentWriteRepo{}
+			uc := NewVideoCommentUsecase(repo, optionalViewerTransaction{}, log.NewStdLogger(io.Discard))
+			id, err := uc.CreateComment(parent, 9, -1, 7, "test comment", tc.ip)
+			if id != 42 || err != nil || repo.inserted == nil || repo.inserted.IPLocation != "未知地区" {
+				t.Fatalf("id=%d err=%v inserted=%+v", id, err, repo.inserted)
+			}
+			if lookupCalls != tc.calls || parent.Err() != nil {
+				t.Fatalf("lookup calls=%d, want %d, parent error=%v", lookupCalls, tc.calls, parent.Err())
+			}
+		})
+	}
+
+	cancel()
+	repo := &commentWriteRepo{}
+	uc := NewVideoCommentUsecase(repo, optionalViewerTransaction{}, log.NewStdLogger(io.Discard))
+	if _, err := uc.CreateComment(parent, 9, -1, 7, "test comment", "127.0.0.1"); !errors.Is(err, context.Canceled) || repo.inserted != nil {
+		t.Fatalf("canceled request: err=%v inserted=%+v", err, repo.inserted)
+	}
+}
 
 type commentPageRepo struct {
 	VideoCommentRepo

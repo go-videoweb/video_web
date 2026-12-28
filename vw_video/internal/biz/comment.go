@@ -2,8 +2,6 @@ package biz
 
 import (
 	"context"
-	"github.com/go-kratos/kratos/v2/log"
-	"google.golang.org/protobuf/types/known/timestamppb"
 	"math"
 	"strings"
 	"unicode/utf8"
@@ -12,6 +10,9 @@ import (
 	commentv1 "vw_video/api/v1/comment"
 	"vw_video/internal/data/dal/model"
 	"vw_video/internal/pkg/ecode/errdef"
+
+	"github.com/go-kratos/kratos/v2/log"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 const maxCommentContentRunes = 5000
@@ -56,15 +57,19 @@ func (u *VideoCommentUsecase) CreateComment(ctx context.Context, videoID, parent
 	if strings.TrimSpace(content) == "" || utf8.RuneCountInString(content) > maxCommentContentRunes {
 		return 0, invalid
 	}
-	country, city, err := iputil.GetCountryAndCity(ipAddr)
-	if err != nil {
+	city, continent, lookupErr := iputil.GetCountryAndCity(ctx, ipAddr)
+	if lookupErr != nil {
+		u.log.WithContext(ctx).Warnw("msg", "comment IP geolocation lookup failed", "error", lookupErr)
+	}
+	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	if country == "" {
-		country = "未知地区"
+	location := strings.TrimSpace(city + " " + continent)
+	if lookupErr != nil || location == "" {
+		location = "未知地区"
 	}
 	var id int64
-	err = u.tx.WithTx(ctx, func(txctx context.Context) error {
+	err := u.tx.WithTx(ctx, func(txctx context.Context) error {
 		rootID, err := u.repo.GetRootIDByParentID(txctx, videoID, parentID)
 		if err != nil {
 			return err
@@ -75,7 +80,7 @@ func (u *VideoCommentUsecase) CreateComment(ctx context.Context, videoID, parent
 			RootID:      rootID,
 			PublisherID: publisherID,
 			Content:     content,
-			IPLocation:  strings.TrimSpace(country + " " + city),
+			IPLocation:  location,
 		}
 		id, err = u.repo.InsertComment(txctx, row)
 		if err != nil {
