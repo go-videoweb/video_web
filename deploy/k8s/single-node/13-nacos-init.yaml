@@ -9,7 +9,8 @@ spec:
   parallelism: 1
   backoffLimit: 6
   activeDeadlineSeconds: 600
-  # 四个业务 Pod 重建时仍需查询 Complete，保留完成记录。
+  # Job 成功或最终失败后保留一小时，便于查看日志。
+  ttlSecondsAfterFinished: 3600
   podFailurePolicy:
     rules:
       # 凭据、输入或 API 契约异常时停止，网络异常交由 Job 退避重试。

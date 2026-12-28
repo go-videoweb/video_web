@@ -259,9 +259,9 @@ kubectl -n videoweb exec -i deployment/vw-user -c vw-user -- sh -ec '
 kubectl apply -k deploy/k8s/single-node
 ~~~
 
-Nacos 启动后，`nacos-config-init` 等待 HTTP 就绪并初始化四份配置。用户、视频、网关和异步服务的 Deployment 清单均直接声明了 `wait-for-nacos-config` 初始化容器。四个 Deployment 可以同时创建，只有初始化 Job 的 `Complete=True` 才允许启动后端主容器。其余依赖仍由各自的启动检查和重试处理。业务程序通过引导环境变量读取 Nacos 中的完整 YAML，并在 Nacos 明确缺失或暂时不可用时回退挂载的本地文件。
+Nacos 启动后，`nacos-config-init` 等待 HTTP 就绪并初始化四份配置。用户、视频、网关和异步服务的 Deployment 清单均直接声明了 `wait-for-nacos-config` 初始化容器。四个 Deployment 可以同时创建，初始化 Job 存在时，等待其 `Complete=True` 才启动后端主容器；Job 已自动清理时，使用 `nacos-auth` 凭据确认 `public` 空间 `VIDEOWEB_CONFIG` 分组的四份配置均可读取且非空后启动。其余依赖仍由各自的启动检查和重试处理。业务程序通过引导环境变量读取 Nacos 中的完整 YAML，并在 Nacos 明确缺失或暂时不可用时回退挂载的本地文件。
 
-等待容器通过 [只读权限](13-nacos-wait.yaml) 查询指定 Job，使用单独挂载的短期令牌。Job 完成记录保留，供 Pod 重建时检查。初始化失败时检查下方日志，修复后删除失败的 Job 并重新应用 Kustomization。等待容器会重试。旧环境若已有带一小时 TTL 的 Job，先确认现有业务配置和旧 Job 状态，避免旧记录被清理后阻塞新的 Pod。
+等待容器通过 [只读权限](13-nacos-wait.yaml) 查询指定 Job，使用单独挂载的短期令牌。Job 成功或最终失败后保留一小时，随后自动清理。初始化失败时在保留期内检查下方日志，修复后删除失败的 Job 并重新应用 Kustomization。升级旧环境时，先更新四个后端 Deployment 的等待容器，再为现有 Job 添加 TTL，确保清理后重建的 Pod 能验证 Nacos 中的配置。
 
 ~~~sh
 kubectl -n videoweb get job nacos-config-init
@@ -327,7 +327,7 @@ Job 使用 `elasticsearch-tls/ca.crt` 校验 ES 的 HTTPS 证书。只有 `kiban
 
 通过 Kustomize 同批提交 Job 和 Kibana 时，`wait-for-kibana-auth` 初始化容器会用 Secret 中的 `kibana_system` 凭据请求 ES 的认证接口，收到 HTTP 200 后启动主容器。Kibana Pod 重建时执行同样的检查。升级旧环境时，先应用 `18-kibana.yaml` 并确认 Kibana 就绪，再更新初始化 Job 的 TTL，避免旧等待容器仍需要已清理的 Job。
 
-`redis-single-init` 和 `kibana-auth-init` 在进入 `Complete` 或 `Failed` 状态 1 小时后，由 Kubernetes 自动清理 Job 和所属 Pod。单次 Pod 报错后若 Job 仍在重试，TTL 尚未开始。请在保留期内用 `kubectl -n videoweb logs job/redis-single-init` 或 `kubectl -n videoweb logs job/kibana-auth-init` 查看日志。Kibana 认证检查日志可用 `kubectl -n videoweb logs deployment/kibana -c wait-for-kibana-auth` 查看。清理后再次应用包含这些 Job 的清单会重新创建它们。
+`redis-single-init`、`nacos-config-init` 和 `kibana-auth-init` 在进入 `Complete` 或 `Failed` 状态 1 小时后，由 Kubernetes 自动清理 Job 和所属 Pod。单次 Pod 报错后若 Job 仍在重试，TTL 尚未开始。请在保留期内用 `kubectl -n videoweb logs job/<Job 名称>` 查看日志。Kibana 认证检查日志可用 `kubectl -n videoweb logs deployment/kibana -c wait-for-kibana-auth` 查看。清理后再次应用包含这些 Job 的清单会重新创建它们。
 
 轮换密码时，更新 Secret 的 `kibana-password`。如果上一轮已结束但仍在保留期内，先删除该 Job，再应用 `19-kibana-auth-init.yaml`。用 `kubectl -n videoweb wait --for=condition=complete job/kibana-auth-init --timeout=330s` 确认本轮同步完成，然后执行 `kubectl -n videoweb rollout restart deployment/kibana`，让新 Pod 从 Secret 加载密码。
 
