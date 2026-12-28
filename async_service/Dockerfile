@@ -18,7 +18,10 @@ RUN if [ "$GO_BUILD_VERBOSE" = true ]; then set -- -v -x; fi; \
     go build "$@" -mod=readonly -o /out/async_service ./cmd/async_service
 
 FROM debian:bookworm-slim
-RUN apt-get update \
+# 先用构建镜像已有的 CA 证书验证 HTTPS，再安装运行阶段的证书包。
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+RUN sed -i 's|http://deb.debian.org/|https://deb.debian.org/|g' /etc/apt/sources.list.d/debian.sources \
+    && apt-get -o Acquire::Retries=2 -o APT::Update::Error-Mode=any update \
     && apt-get install -y --no-install-recommends ca-certificates netbase \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 1000 videoweb \
