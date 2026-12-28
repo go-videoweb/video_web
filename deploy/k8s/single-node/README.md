@@ -204,6 +204,10 @@ bash deploy/k8s/single-node/generate-secrets.sh \
 
 从后端仓库根目录构建当前版本，再按父目录说明分发镜像。
 
+四个后端 Dockerfile 默认使用 `https://goproxy.cn,https://proxy.golang.org,direct` 下载 Go 模块。可用 `--build-arg GO_PROXY=https://proxy.golang.org,direct` 或内网模块代理覆盖，只影响构建阶段。Go 的逗号分隔仅在代理返回 HTTP 404 或 410 时尝试下一个地址。
+
+需要查看编译详情时，在构建命令中添加 `--build-arg GO_BUILD_VERBOSE=true --progress=plain`。Go 会通过 `-v` 打印正在编译的包，通过 `-x` 打印执行的命令。若编译层命中 Docker 缓存，可加 `--no-cache-filter builder` 重新执行构建阶段。
+
 ```sh
 docker build --platform linux/amd64 -f vw_user/Dockerfile -t "registry.home.arpa:5000/videoweb/vw_user:v0.2.0" .
 docker build --platform linux/amd64 -f vw_video/Dockerfile -t "registry.home.arpa:5000/videoweb/vw_video:v0.2.0" .
