@@ -6,7 +6,7 @@ import os
 import re
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 ROOT = Path(__file__).resolve().parent
@@ -309,6 +309,34 @@ class LocalPathStorageTests(unittest.TestCase):
                 if needs_admin:
                     expected.append("admin")
                 self.assertEqual(calls, expected + ["login"])
+
+    def test_nacos_job_waits_for_published_config(self):
+        """发布后的短暂缺失应等待缓存更新，真实内容差异仍交由调用者检查。"""
+        job = CHECKS.load_documents(ROOT / "13-nacos-init.yaml")[0]
+        script = job["spec"]["template"]["spec"]["containers"][0]["args"][0]
+        scope = {"__name__": "nacos_init_test"}
+        exec(compile(script, "13-nacos-init.yaml", "exec"), scope)
+        params = {"dataId": "vw_user.yaml", "group": "VIDEOWEB_CONFIG"}
+        for responses, expected, sleeps in (
+            ([None, None, "expected\n"], "expected\n", 2),
+            (["expected\n"], "expected\n", 0),
+            (["different\n"], "different\n", 0),
+        ):
+            with self.subTest(responses=responses):
+                reader = Mock(side_effect=responses)
+                scope["read_config"] = reader
+                with patch.object(scope["time"], "sleep") as sleep:
+                    self.assertEqual(scope["read_published_config"](params), expected)
+                self.assertEqual(sleep.call_count, sleeps)
+                self.assertEqual(reader.call_count, len(responses))
+                reader.assert_called_with(params)
+
+        scope["read_config"] = Mock(return_value=None)
+        with patch.object(scope["time"], "sleep") as sleep:
+            with self.assertRaises(OSError):
+                scope["read_published_config"](params)
+        self.assertEqual(scope["read_config"].call_count, 10)
+        self.assertEqual(sleep.call_count, 9)
 
     def test_default_http_only_exposes_frontend(self):
         """临时明文入口只有一个外部端口，且不代理或获准访问管理后端。"""

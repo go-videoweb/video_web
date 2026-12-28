@@ -125,6 +125,19 @@ spec:
                   return content
 
 
+              def read_published_config(params):
+                  # 发布成功后，配置写入与查询缓存更新之间可能存在短暂延迟。
+                  # 仅等待明确的配置缺失；返回实际内容后仍由调用者逐字符核对。
+                  for attempt in range(10):
+                      content = read_config(params)
+                      if content is not None:
+                          return content
+                      if attempt < 9:
+                          time.sleep(2)
+                  # 缓存迟迟未更新时交由 Job 重试，下次执行会先查询已有配置。
+                  raise OSError("发布后的配置暂时不可见")
+
+
               def main():
                   # 先检查全部挂载文件，完整保留原有 YAML 的缩进和字符串转义。
                   documents = {}
@@ -157,7 +170,7 @@ spec:
                       status, result = request(CONFIG_API, params, {"type": "yaml", "content": content})
                       if status != 200 or not isinstance(result, dict) or result.get("code") != 0 or result.get("data") is not True:
                           fail(name + " 发布失败")
-                      if read_config(params) != content:
+                      if read_published_config(params) != content:
                           fail(name + " 回读内容不一致，请核对远程版本")
                       print(name, "已创建并回读确认")
 
