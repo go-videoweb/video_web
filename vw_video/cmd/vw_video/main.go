@@ -2,18 +2,20 @@ package main
 
 import (
 	"flag"
-	"github.com/go-kratos/kratos/v2/registry"
+	"fmt"
 	"os"
 	"util/monitor"
 	"util/naming"
+	"util/remoteconfig"
+	"vw_video/internal/biz"
 	"vw_video/internal/conf"
 
 	"github.com/go-kratos/kratos/v2"
 	"github.com/go-kratos/kratos/v2/log"
 	"github.com/go-kratos/kratos/v2/middleware/tracing"
+	"github.com/go-kratos/kratos/v2/registry"
 	"github.com/go-kratos/kratos/v2/transport/grpc"
 	_ "go.uber.org/automaxprocs"
-	"util/remoteconfig"
 )
 
 // go build -ldflags "-X main.Version=x.y.z"
@@ -48,6 +50,9 @@ func newApp(logger log.Logger, gs *grpc.Server, registrar registry.Registrar) *k
 
 func main() {
 	flag.Parse()
+	if err := biz.InitResourcePath(os.Getenv("VIDEOWEB_RESOURCE_PATH")); err != nil {
+		panic(fmt.Errorf("resolve vw_video resource path: %w", err))
+	}
 	logger := log.With(log.NewStdLogger(os.Stdout),
 		"ts", log.DefaultTimestamp,
 		"caller", log.DefaultCaller,

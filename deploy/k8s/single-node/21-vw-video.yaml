@@ -64,6 +64,8 @@ spec:
             - "-conf"
             - "/etc/videoweb/config.yaml"
           env:
+            # 媒体根目录必须与下方 resources PVC 的挂载路径一致。
+            - {name: VIDEOWEB_RESOURCE_PATH, value: "/workspace/resources"}
             # 配置中心引导参数独立于 -conf 文件，远程可用时无需打开回退配置。
             - {name: VIDEOWEB_CONFIG_MODE, value: nacos}
             - {name: NACOS_CONFIG_ADDRESS, value: "nacos.videoweb.svc.cluster.local:8848"}
@@ -97,7 +99,7 @@ spec:
             -
               name: "resources"
               # 原视频、封面、MPD 和 DASH 分片目录，ffmpeg 也在此处理文件；数据库与媒体生命周期可能不同。
-              # 必须与镜像保留的 /workspace 源码路径一致；只改挂载路径不会改变 runtime.Caller 的定位逻辑。
+              # 必须与 VIDEOWEB_RESOURCE_PATH 一致，确保媒体写入 PVC。
               mountPath: "/workspace/resources"
             -
               name: "tmp"
@@ -283,7 +285,7 @@ spec:
             -
               name: "resources"
               # 原视频、封面、MPD 和 DASH 分片目录，ffmpeg 也在此处理文件；数据库与媒体生命周期可能不同。
-              # 必须与镜像保留的 /workspace 源码路径一致；只改挂载路径不会改变 runtime.Caller 的定位逻辑。
+              # 与主容器挂载同一个 PVC，启动前准备默认资源。
               mountPath: "/workspace/resources"
       securityContext:
         runAsNonRoot: true

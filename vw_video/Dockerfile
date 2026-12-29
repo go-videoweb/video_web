@@ -10,7 +10,7 @@ COPY util ./util
 COPY vw_user ./vw_user
 COPY vw_video ./vw_video
 WORKDIR /workspace/vw_video
-# 只编译当前服务入口；保留源码路径供 runtime.Caller 定位资源。
+# 只编译当前服务入口。
 RUN if [ "$GO_BUILD_VERBOSE" = true ]; then set -- -v -x; fi; \
     GOPROXY="$GO_PROXY" CGO_ENABLED=0 GOOS="$TARGETOS" GOARCH="$TARGETARCH" \
     go build "$@" -mod=readonly -o /out/service ./cmd/vw_video
@@ -28,6 +28,7 @@ COPY --from=builder /out/service /app/service
 COPY resources/default/avatar.jpg /seed/avatar.jpg
 COPY --chown=1000:1000 resources/default/avatar.jpg /workspace/resources/default/avatar.jpg
 WORKDIR /app
+ENV VIDEOWEB_RESOURCE_PATH=/workspace/resources
 USER 1000:1000
 ENTRYPOINT ["/app/service"]
 CMD ["-conf", "/etc/videoweb/config.yaml"]

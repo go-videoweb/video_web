@@ -1,9 +1,9 @@
 package biz
 
 import (
-	"github.com/google/wire"
 	"path/filepath"
-	"runtime"
+
+	"github.com/google/wire"
 )
 
 const (
@@ -23,22 +23,17 @@ var ProviderSet = wire.NewSet(
 	NewVideoCommentUsecase,
 )
 
-var (
-	resourcePath string
-)
+var resourcePath string
 
-func init() {
-	initPath()
-}
-func initPath() {
-	_, filename, _, _ := runtime.Caller(1)
-
-	// tmp = internal/
-	tmp := filepath.Dir(filepath.Dir(filename))
-
-	// rootPath = video_web/
-	rootPath := filepath.Dir(filepath.Dir(tmp))
-
-	// resourcePath = video_web/resources
-	resourcePath = filepath.Join(rootPath, "resources")
+// InitResourcePath 在装配业务依赖前设置媒体根目录，相对路径以进程工作目录为基准。
+func InitResourcePath(path string) error {
+	if path == "" {
+		path = "./resources"
+	}
+	absolutePath, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	resourcePath = absolutePath
+	return nil
 }

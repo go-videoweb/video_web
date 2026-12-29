@@ -238,7 +238,7 @@ kubectl -n videoweb exec rabbitmq-0 -- rabbitmqctl list_queues -p video_web name
 
 只改 Go 代码时，可在 `20-vw-user.yaml`、`21-vw-video.yaml`、`22-vw-gateway.yaml` 或 `23-async-service.yaml` 中启用 `volumeMounts` 下的测试挂载。三个 VW 服务的执行路径为 `/app/service`，异步服务为 `/app/async_service`。保留注释时，容器执行镜像自带的二进制。
 
-先把与节点架构匹配的 Linux 二进制上传到对应服务的 `tmp` PVC。构建时沿用 Dockerfile 的 `/workspace` 源码路径，以便服务定位媒体目录。以下以 `vw-user` 为例，从仓库根目录用 Bash 执行。Git Bash 下先设置 `export MSYS2_ARG_CONV_EXCL='*'`。
+先把与节点架构匹配的 Linux 二进制上传到对应服务的 `tmp` PVC。`vw-video` 通过 Deployment 中的 `VIDEOWEB_RESOURCE_PATH=/workspace/resources` 定位媒体卷，可以从本机交叉编译。`vw-user` 和 `vw-gateway` 的测试二进制仍需沿用各自 Dockerfile 的 `/workspace` 源码路径。以下以 `vw-user` 为例，从仓库根目录用 Bash 执行。Git Bash 下先设置 `export MSYS2_ARG_CONV_EXCL='*'`。
 
 ```bash
 kubectl -n videoweb exec -i deployment/vw-user -c vw-user -- sh -ec '

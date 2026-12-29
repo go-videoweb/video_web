@@ -39,30 +39,31 @@ VideoWeb 的视频域服务，基于 go-kratos 提供内部 gRPC 接口。Nacos 
 
 ## 本地启动与构建
 
-以下命令从 `vw_video/` 执行。首次准备配置时复制示例，已有本机配置则直接核对，避免覆盖。替换地址、密码、追踪端点与其他运行参数后再启动：
+以下命令从后端仓库根目录 `video_web_backend/` 执行。首次准备配置时复制示例，已有本机配置则直接核对。替换地址、密码、追踪端点与其他运行参数后，构建正式入口并从仓库根目录启动。
 
 ```sh
-cp ../deploy/k8s/single-node/config/21-vw_video.example.yaml configs/config.yaml
-go run ./cmd/vw_video -conf ./configs/config.yaml
+cp deploy/k8s/single-node/config/21-vw_video.example.yaml vw_video/configs/config.yaml
+(cd vw_video && go build -mod=readonly -o ./bin/vw_video ./cmd/vw_video)
+./vw_video/bin/vw_video -conf ./vw_video/configs/config.yaml
 ```
 
-显式指定单个配置文件，避免同时加载多份示例。只构建正式入口时执行：
+媒体根目录默认是 `./resources`，从后端仓库根目录启动时指向 `video_web_backend/resources`。GoLand 的 Working directory 同样设为后端仓库根目录，配置参数加上 `-conf ./vw_video/configs/config.yaml`。若从 `vw_video/` 直接运行，可以指定同一个资源目录。
 
 ```sh
-go build -mod=readonly -o ./bin/vw_video ./cmd/vw_video
+VIDEOWEB_RESOURCE_PATH=../resources go run ./cmd/vw_video -conf ./configs/config.yaml
 ```
 
-不使用 `-trimpath`，现有资源定位依赖 `runtime.Caller` 的源码路径。资源目录需可写；网关和下游通过流式 RPC 传输文件，不要求共享媒体目录。构建不执行数据库迁移或启动服务。
+服务启动时会将媒体根目录解析为绝对路径。资源目录需可写，网关和下游通过流式 RPC 传输文件，各自使用自己的资源目录。
 
 ## 容器与 k3s 部署
 
-以下命令从后端仓库根目录 `video_web_backend/` 执行，使用本服务的独立 Dockerfile。镜像保留 `/workspace` 源码路径，以非 root 用户运行，并包含 ffmpeg/ffprobe。
+以下命令从后端仓库根目录 `video_web_backend/` 执行，使用本服务的独立 Dockerfile。镜像以非 root 用户运行，并包含 ffmpeg/ffprobe。
 
 ```sh
 docker build --platform linux/amd64 -f vw_video/Dockerfile -t "videoweb/vw_video:<tag>" .
 ```
 
-镜像默认读取 `/etc/videoweb/config.yaml`，媒体/临时资源挂载到 `/workspace/resources`，UID/GID 为 1000，配置和卷权限需匹配运行用户。专用 `Dockerfile.dockerignore` 排除本机配置和部署凭据。 主程序路径为 `/app/service`，默认头像为 `/seed/avatar.jpg`，兼容现有主容器和初始化容器。
+镜像默认读取 `/etc/videoweb/config.yaml`。镜像和单节点 Deployment 均设置 `VIDEOWEB_RESOURCE_PATH=/workspace/resources`，对应媒体 PVC 挂载点。UID/GID 为 1000，配置和卷权限需匹配运行用户。专用 `Dockerfile.dockerignore` 排除本机配置和部署凭据。主程序路径为 `/app/service`，默认头像为 `/seed/avatar.jpg`。
 
 `<tag>` 是版本占位符，执行前替换为实际标签；部署时让 Deployment 的 image 使用同一标签。
 
